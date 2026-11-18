@@ -52,7 +52,8 @@ const auto drawerInterface = u"org.longweekendlabs.LinuxPowerToys.Drawer"_s;
 const auto policy = u"org.kde.Solid.PowerManagement.PolicyAgent"_s;
 const auto policyPath = u"/org/kde/Solid/PowerManagement/PolicyAgent"_s;
 constexpr uint suspendPolicy = 1;
-constexpr uint displayPolicy = 4;
+const auto screenSaver = u"org.freedesktop.ScreenSaver"_s;
+const auto screenSaverPath = u"/org/freedesktop/ScreenSaver"_s;
 constexpr uint activeInhibition = 1;
 constexpr std::array minutes{15, 30, 60, 120};
 enum class Mode { Passive, Timed, Until, Indefinite };
@@ -226,12 +227,12 @@ public:
     {
         if (suspendCookie && enabled != keepScreen) {
             if (enabled) {
-                displayCookie = requestInhibition(displayPolicy);
+                displayCookie = requestDisplay();
                 if (!displayCookie) {
                     return false;
                 }
             } else {
-                releaseCookie(displayCookie);
+                releaseDisplay();
                 displayActive = false;
             }
         }
@@ -259,6 +260,18 @@ private:
         return reply.isValid() && reply.value() ? std::optional<uint>(reply.value()) : std::nullopt;
     }
 
+    // A PowerDevil display request alone does not stop Plasma's idle screen lock, and
+    // the locked screen then turns the display off. The screen saver request blocks
+    // the lock, and PowerDevil mirrors it as an "idle" inhibition for dim and DPMS.
+    std::optional<uint> requestDisplay()
+    {
+        auto request = QDBusMessage::createMethodCall(screenSaver, screenSaverPath, screenSaver,
+                                                      u"Inhibit"_s);
+        request << u"Linux Power Toys"_s << u"Always Awake"_s;
+        const QDBusReply<uint> reply = bus.call(request, QDBus::Block, 1200);
+        return reply.isValid() && reply.value() ? std::optional<uint>(reply.value()) : std::nullopt;
+    }
+
     bool startInhibitors()
     {
         // PowerDevil also releases these requests when their connection closes.
@@ -268,7 +281,7 @@ private:
             return false;
         }
         if (keepScreen) {
-            displayCookie = requestInhibition(displayPolicy);
+            displayCookie = requestDisplay();
             if (!displayCookie) {
                 return false;
             }
@@ -330,13 +343,25 @@ private:
         cookie.reset();
     }
 
+    void releaseDisplay()
+    {
+        if (!displayCookie) {
+            return;
+        }
+        auto request = QDBusMessage::createMethodCall(screenSaver, screenSaverPath, screenSaver,
+                                                      u"UnInhibit"_s);
+        request << *displayCookie;
+        bus.send(request);
+        displayCookie.reset();
+    }
+
     void release()
     {
         expiry.stop();
         suspendActive = false;
         displayActive = false;
         watcher.reset();
-        releaseCookie(displayCookie);
+        releaseDisplay();
         releaseCookie(suspendCookie);
         bus = QDBusConnection(QString{});
         QDBusConnection::disconnectFromBus(busName);
@@ -480,7 +505,7 @@ public:
         until->setDateTime(QDateTime::currentDateTime().addSecs(3600));
         untilRow = row(awake, tr("End time"), {}, until);
         screen->setAccessibleName(tr("Keep screen on"));
-        row(awake, tr("Keep screen on"), tr("Keep the display lit during the awake session."), screen);
+        row(awake, tr("Keep screen on"), tr("Stop the display from dimming, turning off, or locking."), screen);
         message->setWordWrap(true);
         awake->addWidget(message);
         awake->addStretch();
@@ -1211,7 +1236,7 @@ private:
         return edit->dateTime();
     }
 
-    bool keepScreen() const { return settings.value(u"awake/screen"_s, false).toBool(); }
+    bool keepScreen() const { return settings.value(u"awake/screen"_s, true).toBool(); }
 
     void setMode(Mode mode, const QDateTime &end, int minutes = 0)
     {
