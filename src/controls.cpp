@@ -251,6 +251,9 @@ TouchpadEdges::TouchpadEdges(QObject *parent)
 
 TouchpadEdges::~TouchpadEdges()
 {
+    // The owner is being torn down; its slots must not run from here.
+    disconnect(this, nullptr, nullptr, nullptr);
+    process.disconnect(this);
     process.closeWriteChannel();
     if (running()) process.waitForFinished(700);
 }

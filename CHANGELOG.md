@@ -5,6 +5,9 @@
 ### Fixed
 
 - Keep screen on now also stops Plasma's idle screen lock, which had been locking and turning off the display while Always Awake was on. Keep screen on is now on by default.
+- Always Awake now keeps resetting the idle timer while Keep screen on is set, because Plasma could still lock the screen while the app held its request.
+- The coffee cup, its menu and its tooltip now show the session once Plasma confirms it, including the chosen duration and end time.
+- Quitting or restarting no longer crashes while Touchpad Edges is running.
 - Upgrading the package now restarts the running toolbox into the new version, keeping an active Always Awake session.
 
 ### Added

@@ -1,6 +1,6 @@
 Name:           linux-power-toys
 Version:        0.2.1
-Release:        0.3.preview%{?dist}
+Release:        0.4.preview%{?dist}
 Summary:        Desktop utilities for KDE Plasma
 License:        MIT
 Source0:        %{name}-%{version}.tar.gz

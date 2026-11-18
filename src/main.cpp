@@ -14,6 +14,9 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDBusVariant>
 #include <QDBusReply>
 #include <QDBusServiceWatcher>
 #include <QDesktopServices>
@@ -21,6 +24,7 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QProcess>
+#include <sys/stat.h>
 #include <QPlainTextEdit>
 #include <QUrl>
 #include <QHBoxLayout>
@@ -197,6 +201,11 @@ public:
     {
         expiry.setSingleShot(true);
         connect(&expiry, &QTimer::timeout, this, &Awake::armTimer);
+        // Like Microsoft Awake's display request, keep resetting the session idle
+        // timer. Plasma has locked the screen despite a held screen saver
+        // inhibition, so the inhibitions alone are not enough.
+        activity.setInterval(20'000);
+        connect(&activity, &QTimer::timeout, this, &Awake::simulateActivity);
     }
 
     ~Awake() override { release(); }
@@ -221,10 +230,30 @@ public:
         deadline = end;
         sessionMinutes = minutes;
         armTimer();
+        updateActivity();
         emit changed();
         return true;
     }
 
+    void simulateActivity()
+    {
+        bus.send(QDBusMessage::createMethodCall(screenSaver, screenSaverPath, screenSaver,
+                                                u"SimulateUserActivity"_s));
+    }
+
+    void updateActivity()
+    {
+        if (suspendCookie && keepScreen) {
+            if (!activity.isActive()) {
+                simulateActivity();
+                activity.start();
+            }
+        } else {
+            activity.stop();
+        }
+    }
+
+public:
     bool setScreen(bool enabled)
     {
         if (suspendCookie && enabled != keepScreen) {
@@ -239,6 +268,7 @@ public:
             }
         }
         keepScreen = enabled;
+        updateActivity();
         emit changed();
         return true;
     }
@@ -305,12 +335,33 @@ private:
     }
 
 private slots:
-    void policyPropertiesChanged(const QString &interface, const QVariantMap &properties, const QStringList &)
+    void policyPropertiesChanged(const QString &interface, const QVariantMap &properties,
+                                 const QStringList &invalidated)
     {
-        if (!suspendCookie || interface != policy || !properties.contains(u"ActiveInhibitions"_s)) {
+        if (!suspendCookie || interface != policy) {
             return;
         }
-        const auto argument = properties.value(u"ActiveInhibitions"_s).value<QDBusArgument>();
+        if (properties.contains(u"ActiveInhibitions"_s)) {
+            readInhibitions(properties.value(u"ActiveInhibitions"_s).value<QDBusArgument>());
+        } else if (invalidated.contains(u"ActiveInhibitions"_s)) {
+            // PowerDevil announces the change without the value, so read it back.
+            auto call = QDBusMessage::createMethodCall(policy, policyPath, u"org.freedesktop.DBus.Properties"_s,
+                                                       u"Get"_s);
+            call << policy << u"ActiveInhibitions"_s;
+            auto *pending = new QDBusPendingCallWatcher(bus.asyncCall(call), this);
+            connect(pending, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *watch) {
+                const QDBusPendingReply<QDBusVariant> reply = *watch;
+                watch->deleteLater();
+                if (suspendCookie && reply.isValid()) {
+                    readInhibitions(reply.value().variant().value<QDBusArgument>());
+                }
+            });
+        }
+    }
+
+private:
+    void readInhibitions(const QDBusArgument &argument)
+    {
         const bool wasEffective = isEffective();
         suspendActive = false;
         displayActive = false;
@@ -360,6 +411,7 @@ private:
     void release()
     {
         expiry.stop();
+        activity.stop();
         suspendActive = false;
         displayActive = false;
         watcher.reset();
@@ -398,6 +450,7 @@ private:
     std::optional<uint> suspendCookie;
     std::optional<uint> displayCookie;
     QTimer expiry;
+    QTimer activity;
     QDateTime deadline;
     int sessionMinutes = 0;
     Mode mode = Mode::Passive;
@@ -1213,12 +1266,19 @@ private:
     void buildAwakeMenu()
     {
         auto *menu = new QMenu;
+        awakeStatus = menu->addAction(QString());
+        awakeStatus->setEnabled(false);
+        menu->addSeparator();
         passive = menu->addAction(tr("Use power settings"));
         connect(passive, &QAction::triggered, this, [this] { setMode(Mode::Passive, {}); });
         auto *timed = menu->addMenu(tr("Keep awake for"));
         timedAction = timed->menuAction();
+        durationActions.clear();
         for (const int value : minutes) {
-            connect(timed->addAction(durationLabel(value)), &QAction::triggered, this, [this, value] {
+            auto *action = timed->addAction(durationLabel(value));
+            action->setCheckable(true);
+            durationActions.append({value, action});
+            connect(action, &QAction::triggered, this, [this, value] {
                 setMode(Mode::Timed, QDateTime::currentDateTime().addSecs(value * 60), value);
             });
         }
@@ -1336,6 +1396,9 @@ private:
         const auto end = awake->endTime();
         passive->setChecked(mode == Mode::Passive);
         timedAction->setChecked(mode == Mode::Timed);
+        for (const auto &[value, action] : std::as_const(durationActions)) {
+            action->setChecked(mode == Mode::Timed && awake->durationMinutes() == value);
+        }
         untilAction->setChecked(mode == Mode::Until);
         indefinite->setChecked(mode == Mode::Indefinite);
         screenAction->setChecked(awake->screenOn());
@@ -1349,6 +1412,11 @@ private:
         } else if (end.isValid()) {
             state = tr("Awake until %1").arg(end.toString(u"ddd HH:mm"_s));
         }
+        if (mode == Mode::Timed && end.isValid() && awake->isEffective()) {
+            state = tr("Awake for %1, until %2").arg(durationLabel(awake->durationMinutes()),
+                                                     end.toString(u"HH:mm"_s));
+        }
+        awakeStatus->setText(state);
         awakeTray->setToolTip(glyph, tr("Always Awake"), state);
     }
 
@@ -1369,6 +1437,8 @@ private:
     QAction *toolboxAwake{};
     QAction *toolboxDrawer{};
     QAction *passive{};
+    QAction *awakeStatus{};
+    QList<std::pair<int, QAction *>> durationActions;
     QAction *timedAction{};
     QAction *untilAction{};
     QAction *indefinite{};
@@ -1412,6 +1482,13 @@ int main(int argc, char **argv)
         return bus.call(call, QDBus::Block, 2000).type() == QDBusMessage::ReplyMessage ? 0 : 1;
     }
     const QString binary = QCoreApplication::applicationFilePath();
+    // Identify the installed file, so attribute or label changes do not restart us.
+    const auto identity = [&binary] {
+        struct stat info {};
+        return ::stat(QFile::encodeName(binary).constData(), &info) == 0
+            ? std::pair<ino_t, timespec>{info.st_ino, info.st_mtim} : std::pair<ino_t, timespec>{0, {}};
+    };
+    const auto started = identity();
     bool restart = false;
     int result = 0;
     {
@@ -1434,7 +1511,10 @@ int main(int argc, char **argv)
         settle.setInterval(2000);
         QObject::connect(&upgrade, &QFileSystemWatcher::fileChanged, &settle, qOverload<>(&QTimer::start));
         QObject::connect(&settle, &QTimer::timeout, &app, [&] {
-            if (QFileInfo(binary).isExecutable()) {
+            const auto now = identity();
+            const bool replaced = now.first && (now.first != started.first
+                || now.second.tv_sec != started.second.tv_sec || now.second.tv_nsec != started.second.tv_nsec);
+            if (replaced && QFileInfo(binary).isExecutable()) {
                 restart = true;
                 toolbox.saveAwakeForRestart();
                 QCoreApplication::quit();
