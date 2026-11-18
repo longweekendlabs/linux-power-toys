@@ -5,6 +5,11 @@
 ### Fixed
 
 - Keep screen on now also stops Plasma's idle screen lock, which had been locking and turning off the display while Always Awake was on. Keep screen on is now on by default.
+- Upgrading the package now restarts the running toolbox into the new version, keeping an active Always Awake session.
+
+### Added
+
+- Quit Linux Power Toys from the toolbox tray menu. Your tool choices stay as they are for the next login.
 
 ## [0.2.1] - 2026-11-16
 

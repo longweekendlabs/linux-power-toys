@@ -19,6 +19,8 @@
 #include <QDesktopServices>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
+#include <QProcess>
 #include <QPlainTextEdit>
 #include <QUrl>
 #include <QHBoxLayout>
@@ -923,6 +925,35 @@ public:
         }
     }
 
+    // An RPM upgrade replaces the binary on disk but not the running process.
+    // Carry an active Awake session across the restart that picks up the new build.
+    void saveAwakeForRestart()
+    {
+        if (awake && awake->currentMode() != Mode::Passive) {
+            settings.setValue(u"resume/mode"_s, static_cast<int>(awake->currentMode()));
+            settings.setValue(u"resume/end"_s, awake->endTime());
+            settings.setValue(u"resume/minutes"_s, awake->durationMinutes());
+            settings.setValue(u"resume/at"_s, QDateTime::currentDateTime());
+            settings.sync();
+        }
+    }
+
+    void resumeAwakeAfterRestart()
+    {
+        const auto saved = settings.value(u"resume/at"_s).toDateTime();
+        const auto mode = static_cast<Mode>(settings.value(u"resume/mode"_s, 0).toInt());
+        const auto end = settings.value(u"resume/end"_s).toDateTime();
+        const int minutes = settings.value(u"resume/minutes"_s, 0).toInt();
+        settings.remove(u"resume"_s);
+        settings.sync();
+        // Only a restart moments ago resumes; a new login still starts passive.
+        if (awake && saved.isValid() && saved.secsTo(QDateTime::currentDateTime()) < 30
+            && mode != Mode::Passive
+            && (mode == Mode::Indefinite || end > QDateTime::currentDateTime())) {
+            setMode(mode, end, minutes);
+        }
+    }
+
 public slots:
     void ShowSettings() { showSettings({}); }
 
@@ -1152,6 +1183,9 @@ private:
             }, Qt::QueuedConnection);
             menu->addSeparator();
             connect(menu->addAction(tr("Open settings")), &QAction::triggered, this, &Toolbox::ShowSettings);
+            // Quitting leaves every tool's setting alone, so the next login starts them again.
+            connect(menu->addAction(tr("Quit Linux Power Toys")), &QAction::triggered,
+                    qApp, &QCoreApplication::quit, Qt::QueuedConnection);
             toolboxTray->setContextMenu(menu);
             connect(toolboxTray.get(), &KStatusNotifierItem::activateRequested, this, [this] {
                 showSettings(toolboxTray->providedToken());
@@ -1344,7 +1378,7 @@ private:
 
 int main(int argc, char **argv)
 {
-    const bool background = argc == 2 && QByteArrayView(argv[1]) == "--background";
+    const bool background = argc >= 2 && QByteArrayView(argv[1]) == "--background";
     if (background) {
         const QSettings stored(u"Long Weekend Labs"_s, u"Linux Power Toys"_s);
         if (!stored.value(u"startup/enabled"_s, true).toBool()
@@ -1377,16 +1411,46 @@ int main(int argc, char **argv)
         auto call = QDBusMessage::createMethodCall(service, objectPath, service, u"ShowSettings"_s);
         return bus.call(call, QDBus::Block, 2000).type() == QDBusMessage::ReplyMessage ? 0 : 1;
     }
-    Toolbox toolbox(background);
-    if (!bus.registerObject(objectPath, &toolbox, QDBusConnection::ExportAllSlots)) {
-        return 1;
+    const QString binary = QCoreApplication::applicationFilePath();
+    bool restart = false;
+    int result = 0;
+    {
+        Toolbox toolbox(background);
+        if (!bus.registerObject(objectPath, &toolbox, QDBusConnection::ExportAllSlots)) {
+            return 1;
+        }
+        if (app.arguments().contains(u"--resume"_s)) {
+            toolbox.resumeAwakeAfterRestart();
+        }
+        if (background) {
+            toolbox.finishBackgroundStartup();
+        } else {
+            toolbox.ShowSettings();
+        }
+        // Package upgrades replace the binary; restart into the new one once it settles.
+        QFileSystemWatcher upgrade({binary});
+        QTimer settle;
+        settle.setSingleShot(true);
+        settle.setInterval(2000);
+        QObject::connect(&upgrade, &QFileSystemWatcher::fileChanged, &settle, qOverload<>(&QTimer::start));
+        QObject::connect(&settle, &QTimer::timeout, &app, [&] {
+            if (QFileInfo(binary).isExecutable()) {
+                restart = true;
+                toolbox.saveAwakeForRestart();
+                QCoreApplication::quit();
+            } else {
+                upgrade.addPath(binary);
+            }
+        });
+        result = app.exec();
     }
-    if (background) {
-        toolbox.finishBackgroundStartup();
-    } else {
-        toolbox.ShowSettings();
+    // The toolbox has released its inhibitors, helper and tray icons by now.
+    if (restart) {
+        bus.unregisterObject(objectPath);
+        bus.unregisterService(service);
+        QProcess::startDetached(binary, {u"--background"_s, u"--resume"_s});
     }
-    return app.exec();
+    return result;
 }
 
 #include "main.moc"
