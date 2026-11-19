@@ -16,7 +16,7 @@ Use the coffee cup in the tray to keep your computer awake for a duration, until
 
 ## Switch power profiles from the tray
 
-Click the Power icon with either mouse button to open the profile menu. Choose from Fedora's available profiles, including Power Saver, Balanced, and Performance. Supported Dell systems also show Cool and Gaming after one-time administrator approval. The icon changes shape and color to show the confirmed active profile.
+Click the Power icon with either mouse button to open the profile menu. Choose Power Saver, Cool, Balanced or Gaming. Each mode sets Fedora's power profile, Turbo Boost and, on supported Dell laptops, the thermal mode together, after one-time administrator approval. Your laptop starts every boot in Balanced, and the menu shows live CPU and GPU temperatures and fan speeds. The icon changes shape and color to show the confirmed active profile.
 
 <img src="docs/screenshots/power-menu.png" width="390" alt="Power menu with all five profiles and Cool selected on a supported Dell">
 
@@ -28,7 +28,7 @@ Drag icons from the Plasma panel into the overflow drawer, pull them back out, o
 
 ## Adjust brightness and volume from your touchpad
 
-Slide one finger up or down along the left edge of a supported built-in touchpad to adjust screen brightness. Use the right edge for audio volume. Enable Touchpad Edges in Settings after the one-time administrator setup shared with the Dell power presets.
+Slide one finger up or down along the left edge of a supported built-in touchpad to adjust screen brightness. Use the right edge for audio volume. Enable Touchpad Edges in Settings after the one-time administrator setup shared with the power modes.
 
 ![Touchpad Edges settings showing brightness on the left edge and volume on the right](docs/screenshots/touchpad-edges.png)
 

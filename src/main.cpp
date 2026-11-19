@@ -132,7 +132,8 @@ const QIcon &powerIcon(const QString &profile = {})
         }
         return result;
     }();
-    return icons[PowerProfiles::modes().indexOf(profile) + 1];
+    static const QStringList order{u"power-saver"_s, u"cool"_s, u"balanced"_s, u"performance"_s, u"gaming"_s};
+    return icons[order.indexOf(profile) + 1];
 }
 
 QIcon toolboxIcon()
@@ -586,7 +587,7 @@ public:
         power->addWidget(powerDetails);
         powerMessage->setWordWrap(true);
         power->addWidget(powerMessage);
-        row(power, tr("System access"), tr("One-time approval for Dell presets and Touchpad Edges."), powerAccess);
+        row(power, tr("System access"), tr("One-time approval for power modes and Touchpad Edges."), powerAccess);
         power->addStretch();
 
         auto *edges = page(names[EdgesPage], tr("Adjust brightness and volume from the built-in touchpad."), tr("Settings"));
@@ -596,7 +597,7 @@ public:
         row(edges, tr("Right edge"), tr("Slide up or down to change audio volume."), new QLabel);
         edgesMessage->setWordWrap(true);
         edges->addWidget(edgesMessage);
-        row(edges, tr("System access"), tr("One-time approval for Touchpad Edges and Dell presets."), edgesAccess);
+        row(edges, tr("System access"), tr("One-time approval for Touchpad Edges and power modes."), edgesAccess);
         edges->addStretch();
 
         auto *cleaner = page(names[CleanerPage], tr("Preview files before reclaiming disk space."), tr("In development"));
@@ -1096,14 +1097,17 @@ private:
             sync();
             return;
         }
-        if (!enabled && power->managed()) {
-            if (power->busy() || !SystemAccess::authorized() || power->systemProfile().isEmpty()) {
+        // Turning Power off returns the laptop to Balanced instead of leaving
+        // Turbo Boost off or the fans in a mode nothing shows any more.
+        if (!enabled && power->managed() && power->current() != u"balanced"_s
+            && power->available().contains(u"balanced"_s)) {
+            if (power->busy() || !SystemAccess::authorized()) {
                 showSettings({}, PowerPage);
                 sync();
                 return;
             }
             disablePowerAfterApply = true;
-            power->select(power->systemProfile());
+            power->select(u"balanced"_s);
             return;
         }
         settings.setValue(u"power/enabled"_s, enabled);

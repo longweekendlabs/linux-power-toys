@@ -42,6 +42,11 @@ install(FILES org.longweekendlabs.LinuxPowerToys.desktop
 install(PROGRAMS helpers/access helpers/power helpers/touchpad
     DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/linux-power-toys)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/permissions.py DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/linux-power-toys)
+install(FILES packaging/linux-power-toys-power-boot.service DESTINATION lib/systemd/system)
+# Enabled by the package itself: the laptop starts each boot in Balanced.
+install(CODE "file(MAKE_DIRECTORY \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib/systemd/system/multi-user.target.wants\")
+file(CREATE_LINK ../linux-power-toys-power-boot.service
+     \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib/systemd/system/multi-user.target.wants/linux-power-toys-power-boot.service\" SYMBOLIC)")
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.longweekendlabs.LinuxPowerToys.policy
     DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/actions)
 install(DIRECTORY DESTINATION ${CMAKE_INSTALL_LOCALSTATEDIR}/lib/linux-power-toys)

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Power has four modes, and each one sets the system profile, Turbo Boost and the Dell thermal mode together: Power Saver (Turbo off, Dell Quiet), Cool (Turbo off, Dell Cool), Balanced (Turbo on, Dell Balanced) and Gaming (Turbo on, Dell Performance). Performance is gone: on a Dell G3 it ran exactly like Balanced. Power Saver used to leave Turbo on and reached 100 °C under load.
+- The laptop starts each boot in Balanced, and turning Power off returns it to Balanced.
+
 ### Fixed
 
 - Keep screen on now also stops Plasma's idle screen lock, which had been locking and turning off the display while Always Awake was on. Keep screen on is now on by default.

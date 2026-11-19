@@ -113,7 +113,7 @@ PowerProfiles::PowerProfiles(QObject *parent)
 
 QStringList PowerProfiles::modes()
 {
-    return {u"power-saver"_s, u"cool"_s, u"balanced"_s, u"performance"_s, u"gaming"_s};
+    return {u"power-saver"_s, u"cool"_s, u"balanced"_s, u"gaming"_s};
 }
 
 QString PowerProfiles::label(const QString &profile)
@@ -141,9 +141,10 @@ bool PowerProfiles::managed() const { return status.value(u"managed"_s).toBool()
 bool PowerProfiles::busy() const { return !operation.isEmpty(); }
 bool PowerProfiles::applying() const { return busy() && operation != u"status"_s; }
 
-bool PowerProfiles::needsAccess(const QString &profile) const
+bool PowerProfiles::needsAccess(const QString &) const
 {
-    return managed() || profile == u"cool"_s || profile == u"gaming"_s;
+    // Every mode sets Turbo Boost and the Dell thermal mode where the computer has them.
+    return managed();
 }
 
 QString PowerProfiles::details() const
@@ -153,11 +154,9 @@ QString PowerProfiles::details() const
     }
     const auto turbo = status.value(u"turbo"_s).toString();
     const auto thermal = status.value(u"thermal"_s).toString();
-    // Cool and Gaming run on top of a system profile; naming that profile next
-    // to the preset reads as if the preset had not applied.
     QStringList lines;
-    if (current() != u"cool"_s && current() != u"gaming"_s) {
-        lines.append(tr("System profile  %1").arg(label(systemProfile())));
+    if (current().isEmpty() && managed()) {
+        lines.append(tr("Turbo Boost or the Dell mode was changed outside Linux Power Toys. Pick a mode to set them again."));
     }
     if (!turbo.isEmpty()) lines.append(tr("Turbo Boost  %1").arg(turbo == u"0"_s ? tr("On") : tr("Off")));
     if (!thermal.isEmpty()) lines.append(tr("Dell thermal mode  %1").arg(thermal));
@@ -190,11 +189,11 @@ void PowerProfiles::refresh()
 
 void PowerProfiles::select(const QString &profile)
 {
-    if (busy() || !available().contains(profile) || (profile == current() && !managed())) {
+    if (busy() || !available().contains(profile) || profile == current()) {
         return;
     }
     if (needsAccess(profile) && (!SystemAccess::authorized() || !SystemAccess::installed())) {
-        errorMessage = tr("Set up system access to change Dell hardware settings.");
+        errorMessage = tr("Set up system access to change power modes.");
         emit changed();
         return;
     }

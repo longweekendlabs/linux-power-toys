@@ -1,0 +1,12 @@
+[Unit]
+Description=Start Linux Power Toys power modes in Balanced
+Wants=power-profiles-daemon.service
+After=power-profiles-daemon.service
+ConditionPathExists=/usr/bin/powerprofilesctl
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/linux-power-toys/power boot
+
+[Install]
+WantedBy=multi-user.target
