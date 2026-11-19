@@ -1,6 +1,7 @@
 #include "controls.h"
 
 #include <QDBusConnection>
+#include <QDir>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
@@ -93,6 +94,12 @@ PowerProfiles::PowerProfiles(QObject *parent)
     QDBusConnection::systemBus().connect(powerService, powerPath, properties, u"PropertiesChanged"_s,
         this, SLOT(profilesChanged(QString,QVariantMap,QStringList)));
     connect(&service, &QDBusServiceWatcher::serviceOwnerChanged, this, &PowerProfiles::refresh);
+    connect(&sensorReader, &Sensors::readingChanged, this, &PowerProfiles::changed);
+    // Turbo Boost and the Dell thermal mode have no change signal, and another
+    // app (Topivo, BIOS hotkeys) can change them, so read them back now and then.
+    poll.setInterval(15000);
+    connect(&poll, &QTimer::timeout, this, &PowerProfiles::refresh);
+    poll.start();
     connect(&process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         finished(status == QProcess::NormalExit ? code : -1);
     });
@@ -146,9 +153,15 @@ QString PowerProfiles::details() const
     }
     const auto turbo = status.value(u"turbo"_s).toString();
     const auto thermal = status.value(u"thermal"_s).toString();
-    QStringList lines{tr("System profile  %1").arg(label(systemProfile()))};
+    // Cool and Gaming run on top of a system profile; naming that profile next
+    // to the preset reads as if the preset had not applied.
+    QStringList lines;
+    if (current() != u"cool"_s && current() != u"gaming"_s) {
+        lines.append(tr("System profile  %1").arg(label(systemProfile())));
+    }
     if (!turbo.isEmpty()) lines.append(tr("Turbo Boost  %1").arg(turbo == u"0"_s ? tr("On") : tr("Off")));
     if (!thermal.isEmpty()) lines.append(tr("Dell thermal mode  %1").arg(thermal));
+    lines.append(sensorReader.lines());
     return lines.join(u'\n');
 }
 
@@ -367,3 +380,165 @@ void TouchpadEdges::finished(int code)
     }
     emit changed();
 }
+
+namespace {
+QString readText(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QString::fromLatin1(file.readAll()).trimmed() : QString();
+}
+
+int readMilli(const QString &path)
+{
+    bool ok = false;
+    const int value = path.isEmpty() ? 0 : readText(path).toInt(&ok);
+    return ok ? qRound(value / 1000.0) : -1;
+}
+
+class SensorWorker final : public QObject {
+    Q_OBJECT
+
+public:
+    SensorWorker()
+    {
+        QString vendorCpu, vendorGpu;
+        QList<std::tuple<QString, QString, QString>> temps;
+        const QDir hwmon(u"/sys/class/hwmon"_s);
+        for (const auto &entry : hwmon.entryList({u"hwmon*"_s}, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+            const QDir dir(hwmon.filePath(entry));
+            const auto name = readText(dir.filePath(u"name"_s));
+            for (const auto &input : dir.entryList({u"temp*_input"_s}, QDir::Files, QDir::Name)) {
+                const auto path = dir.filePath(input);
+                const auto label = readText(QString(path).replace(u"_input"_s, u"_label"_s)).toLower();
+                temps.append({name, label, path});
+                // Laptop firmware drivers label their own CPU and GPU sensors.
+                if (label == u"cpu"_s && vendorCpu.isEmpty()) vendorCpu = path;
+                if (label == u"gpu"_s && vendorGpu.isEmpty()) vendorGpu = path;
+            }
+            for (const auto &input : dir.entryList({u"fan*_input"_s}, QDir::Files, QDir::Name)) {
+                fans.append(dir.filePath(input));
+            }
+        }
+        const auto find = [&temps](std::initializer_list<std::pair<const char *, const char *>> wanted) {
+            for (const auto &[name, label] : wanted) {
+                for (const auto &[n, l, path] : temps) {
+                    if (n == QLatin1String(name) && l.startsWith(QLatin1String(label))) return path;
+                }
+            }
+            return QString();
+        };
+        cpu = find({{"coretemp", "package id 0"}, {"k10temp", "tctl"}, {"k10temp", "tdie"},
+                    {"zenpower", "tdie"}, {"coretemp", ""}, {"k10temp", ""}});
+        if (cpu.isEmpty()) cpu = vendorCpu;
+        gpu = find({{"amdgpu", "edge"}, {"nouveau", ""}, {"radeon", ""}});
+        if (gpu.isEmpty()) gpu = vendorGpu;
+        const QDir policies(u"/sys/devices/system/cpu/cpufreq"_s);
+        for (const auto &policy : policies.entryList({u"policy*"_s}, QDir::Dirs)) {
+            freqs.append(policies.filePath(policy + u"/scaling_cur_freq"_s));
+        }
+        timer.setInterval(4000);
+        connect(&timer, &QTimer::timeout, this, &SensorWorker::read);
+    }
+
+    bool found() const { return !cpu.isEmpty() || !fans.isEmpty(); }
+
+    void start()
+    {
+        read();
+        timer.start();
+    }
+
+    void read()
+    {
+        SensorReading result;
+        result.cpuTemp = readMilli(cpu);
+        result.gpuTemp = readMilli(gpu);
+        for (const auto &path : std::as_const(fans)) {
+            bool ok = false;
+            const int rpm = readText(path).toInt(&ok);
+            if (ok) result.fans.append(rpm);
+        }
+        qint64 total = 0;
+        int count = 0;
+        for (const auto &path : std::as_const(freqs)) {
+            bool ok = false;
+            const auto khz = readText(path).toLongLong(&ok);
+            if (ok) {
+                total += khz;
+                ++count;
+            }
+        }
+        if (count) result.cpuMHz = int(total / count / 1000);
+        emit reading(result);
+    }
+
+signals:
+    void reading(const SensorReading &result);
+
+private:
+    QString cpu;
+    QString gpu;
+    QStringList fans;
+    QStringList freqs;
+    QTimer timer;
+};
+} // namespace
+
+Sensors::Sensors(QObject *parent) : QObject(parent)
+{
+    qRegisterMetaType<SensorReading>();
+    auto *sensors = new SensorWorker;
+    hasSensors = sensors->found();
+    worker = sensors;
+    if (!hasSensors) {
+        delete sensors;
+        worker = nullptr;
+        return;
+    }
+    sensors->moveToThread(&thread);
+    connect(&thread, &QThread::finished, sensors, &QObject::deleteLater);
+    connect(sensors, &SensorWorker::reading, this, [this](const SensorReading &result) {
+        last = result;
+        emit readingChanged();
+    });
+    thread.setObjectName(u"lpt-sensors"_s);
+    thread.start(QThread::LowPriority);
+    QMetaObject::invokeMethod(sensors, &SensorWorker::start, Qt::QueuedConnection);
+}
+
+Sensors::~Sensors()
+{
+    thread.quit();
+    thread.wait();
+}
+
+QString Sensors::summary() const
+{
+    QStringList parts;
+    if (last.cpuTemp >= 0) parts.append(tr("CPU %1 °C").arg(last.cpuTemp));
+    if (last.gpuTemp >= 0) parts.append(tr("GPU %1 °C").arg(last.gpuTemp));
+    if (!last.fans.isEmpty()) {
+        QStringList rpm;
+        for (const int value : last.fans) rpm.append(QString::number(value));
+        parts.append(tr("Fans %1 RPM").arg(rpm.join(u" / "_s)));
+    }
+    return parts.join(u"  ·  "_s);
+}
+
+QStringList Sensors::lines() const
+{
+    QStringList result;
+    if (last.cpuTemp >= 0) {
+        result.append(last.cpuMHz > 0 ? tr("CPU  %1 °C at %2 GHz").arg(last.cpuTemp).arg(last.cpuMHz / 1000.0, 0, 'f', 1)
+                                      : tr("CPU  %1 °C").arg(last.cpuTemp));
+    }
+    if (last.gpuTemp >= 0) result.append(tr("GPU  %1 °C").arg(last.gpuTemp));
+    if (!last.fans.isEmpty()) {
+        QStringList rpm;
+        for (const int value : last.fans) rpm.append(QString::number(value));
+        result.append(tr("Fans  %1 RPM").arg(rpm.join(u" / "_s)));
+    }
+    return result;
+}
+
+#include "controls.moc"

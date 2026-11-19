@@ -7,11 +7,13 @@
 - Keep screen on now also stops Plasma's idle screen lock, which had been locking and turning off the display while Always Awake was on. Keep screen on is now on by default.
 - Always Awake now keeps resetting the idle timer while Keep screen on is set, because Plasma could still lock the screen while the app held its request.
 - The coffee cup, its menu and its tooltip now show the session once Plasma confirms it, including the chosen duration and end time.
+- Settings no longer lists "System profile Balanced" under Cool or Gaming, and Power re-reads Turbo Boost and the Dell thermal mode every 15 seconds, so changes made elsewhere show up.
 - Quitting or restarting no longer crashes while Touchpad Edges is running.
 - Upgrading the package now restarts the running toolbox into the new version, keeping an active Always Awake session.
 
 ### Added
 
+- The Power tray menu, its tooltip and Settings show live CPU and GPU temperature, CPU clock and fan speeds.
 - Quit Linux Power Toys from the toolbox tray menu. Your tool choices stay as they are for the next login.
 
 ## [0.2.1] - 2026-11-16

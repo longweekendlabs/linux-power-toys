@@ -1114,6 +1114,9 @@ private:
             auto *menu = new QMenu;
             auto *group = new QActionGroup(menu);
             group->setExclusionPolicy(QActionGroup::ExclusionPolicy::Exclusive);
+            powerReadout = menu->addAction(QString());
+            powerReadout->setEnabled(false);
+            menu->addSeparator();
             for (const auto &id : PowerProfiles::modes()) {
                 auto *action = new QAction(powerIcon(id), PowerProfiles::label(id), group);
                 action->setCheckable(true);
@@ -1135,6 +1138,7 @@ private:
             power->refresh();
         } else {
             powerTrayActions.clear();
+            powerReadout = nullptr;
             powerTray.reset();
             power.reset();
         }
@@ -1387,7 +1391,12 @@ private:
             if (powerTray->iconPixmap().cacheKey() != icon.cacheKey()) {
                 powerTray->setIconByPixmap(icon);
             }
-            powerTray->setToolTip(icon, tr("Power Profiles"), PowerProfiles::label(power->current()));
+            const auto readout = power->sensors().summary();
+            powerReadout->setText(readout);
+            powerReadout->setVisible(!readout.isEmpty());
+            const auto subtitle = PowerProfiles::label(power->current());
+            powerTray->setToolTip(icon, tr("Power Profiles"),
+                                  readout.isEmpty() ? subtitle : subtitle + u'\n' + readout);
         }
         if (!awake) {
             return;
@@ -1427,6 +1436,7 @@ private:
     std::unique_ptr<TouchpadEdges> edges;
     std::unique_ptr<KStatusNotifierItem> powerTray;
     QHash<QString, QAction *> powerTrayActions;
+    QAction *powerReadout = nullptr;
     bool disablePowerAfterApply = false;
     QAction *toolboxPower{};
     QAction *toolboxEdges{};

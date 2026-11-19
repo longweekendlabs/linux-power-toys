@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QStringList>
+#include <QThread>
 #include <QTimer>
 
 class SystemAccess final : public QObject {
@@ -26,6 +27,38 @@ private:
     QString errorMessage;
 };
 
+struct SensorReading {
+    int cpuTemp = -1;   // degrees C, -1 when unknown
+    int gpuTemp = -1;
+    int cpuMHz = -1;
+    QList<int> fans;    // RPM
+};
+Q_DECLARE_METATYPE(SensorReading)
+
+// Reads CPU/GPU temperatures, fan speeds and the average CPU clock from hwmon.
+// Laptop firmware sensors (Dell/Alienware WMI) can take several milliseconds per
+// file, so the reads run on a worker thread and arrive through readingChanged().
+class Sensors final : public QObject {
+    Q_OBJECT
+
+public:
+    explicit Sensors(QObject *parent = nullptr);
+    ~Sensors() override;
+    SensorReading reading() const { return last; }
+    bool available() const { return hasSensors; }
+    QString summary() const;   // one line for menus and tooltips
+    QStringList lines() const; // detail lines for Settings
+
+signals:
+    void readingChanged();
+
+private:
+    QThread thread;
+    QObject *worker = nullptr;
+    SensorReading last;
+    bool hasSensors = false;
+};
+
 class PowerProfiles final : public QObject {
     Q_OBJECT
 
@@ -42,6 +75,7 @@ public:
     bool applying() const;
     bool busy() const;
     bool needsAccess(const QString &profile) const;
+    const Sensors &sensors() const { return sensorReader; }
     void refresh();
     void select(const QString &profile);
 
@@ -59,6 +93,8 @@ private:
 
     QProcess process;
     QDBusServiceWatcher service;
+    Sensors sensorReader;
+    QTimer poll;
     QJsonObject status;
     QString operation;
     QString errorMessage;
@@ -96,3 +132,4 @@ private:
     bool stopping = false;
     int attempts = 0;
 };
+
