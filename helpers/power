@@ -29,16 +29,27 @@ MODE_NAMES = {
 }
 SYSTEM_PROFILES = ("power-saver", "balanced", "performance")
 # Each mode sets all three, so the laptop is never left half in one mode.
-# Measured on a Dell G3 3590 under full CPU load: Balanced and Power Saver
-# with Turbo Boost reach 100 C at about 63 W; Turbo off holds about 66 C at 24 W.
-# Dell Cool also keeps the fans turning at idle; Dell Performance is the only
-# firmware mode that drives the fans near full speed.
+# Measured on a Dell G3 3590 under full CPU load (2026-11-19):
+# - Turbo off holds about 66 C at 24 W. With Turbo on the CPU bursts to 90 W and
+#   reaches 100 C within a second, faster than any fan can react.
+# - Dell's Performance firmware mode left both fans at 0 RPM at 100 C, while
+#   Dell Balanced ran them at about 3400 RPM, so Gaming uses Dell Balanced.
+# - Gaming lowers the CPU's own throttle point to 85 C (Intel TCC offset 15):
+#   full power below 85 C and about 2.9 GHz on all cores when hot. It also holds
+#   the fans at their top manual speed where the computer allows it.
 PRESETS = {  # system profile, intel_pstate no_turbo, Dell thermal mode
     "power-saver": ("power-saver", "1", "quiet"),
     "cool": ("balanced", "1", "cool"),
     "balanced": ("balanced", "0", "balanced"),
-    "gaming": ("performance", "0", "performance"),
+    "gaming": ("performance", "0", "balanced"),
 }
+GAMING_TCC = "15"  # degrees below the CPU's own limit, so 85 C on a 100 C part
+TCC_GLOB = "/sys/bus/pci/devices/*/tcc_offset_degree_celsius"
+# Shared by every app that ships this helper, so any of them can undo Gaming.
+SHARED = Path("/run/power-modes")
+TCC_STOCK = SHARED / "tcc-stock"
+FAN_LOCK = SHARED / "fan-hold.lock"
+FAN_UNIT = "linux-power-toys-fan-hold"
 TURBO = Path("/sys/devices/system/cpu/intel_pstate/no_turbo")
 PLATFORM = Path("/sys/class/platform-profile")
 PPD = "/usr/bin/powerprofilesctl"
@@ -67,7 +78,13 @@ def _firmware() -> Path | None:
     return next((path for path in PLATFORM.glob("*") if _read(path / "name") == "dell-pc"), None)
 
 
-def _targets(mode: str, firmware: Path | None, turbo: str) -> dict:
+def _tcc() -> Path | None:
+    import glob
+
+    return next((Path(p) for p in sorted(glob.glob(TCC_GLOB))), None)
+
+
+def _targets(mode: str, firmware: Path | None, turbo: str, tcc: Path | None) -> dict:
     """The hardware fields this computer has for a mode."""
     _profile, no_turbo, thermal = PRESETS[mode]
     fields = {}
@@ -75,6 +92,11 @@ def _targets(mode: str, firmware: Path | None, turbo: str) -> dict:
         fields["turbo"] = no_turbo
     if firmware:
         fields["thermal"] = thermal
+    if tcc:
+        # Other modes return the throttle point to what it was before Gaming.
+        stock = GAMING_TCC if mode == "gaming" else _read(TCC_STOCK)
+        if stock:
+            fields["tcc"] = stock
     return fields
 
 
@@ -83,6 +105,7 @@ def describe() -> dict:
     choices = _read(firmware / "choices").split() if firmware else []
     thermal = _read(firmware / "profile") if firmware else ""
     turbo = _read(TURBO)
+    tcc = _tcc()
     try:
         profile = _ctl("get")
         supported = set(re.findall(r"^[ \t*]*(power-saver|balanced|performance):[ \t]*$",
@@ -97,16 +120,17 @@ def describe() -> dict:
     # Without Turbo Boost control or a Dell Cool mode, Cool would run exactly
     # like Balanced, and the two could not be told apart, so it is not offered.
     if {"cool", "balanced"} <= set(available) and (
-            (PRESETS["cool"][0], _targets("cool", firmware, turbo))
-            == (PRESETS["balanced"][0], _targets("balanced", firmware, turbo))):
+            (PRESETS["cool"][0], _targets("cool", firmware, turbo, tcc))
+            == (PRESETS["balanced"][0], _targets("balanced", firmware, turbo, tcc))):
         available.remove("cool")
-    current = {"turbo": turbo, "thermal": thermal}
+    current = {"turbo": turbo, "thermal": thermal, "tcc": _read(tcc) if tcc else ""}
     mode = next((m for m in available if PRESETS[m][0] == profile
-                 and all(current[f] == v for f, v in _targets(m, firmware, turbo).items())), "")
+                 and all(current[f] == v for f, v in _targets(m, firmware, turbo, tcc).items())), "")
     return {
         "profile": profile,
         "turbo": turbo,
         "thermal": thermal,
+        "tcc": current["tcc"],
         "available": available,
         "mode": mode,
         # Turbo Boost and the Dell mode are root-only, so changing modes needs approval.
@@ -129,9 +153,14 @@ def apply(mode: str) -> dict:
     if before["managed"] and os.geteuid() != 0:
         raise OSError(NEEDS_ADMIN)
     firmware = _firmware()
-    paths = {"turbo": TURBO, **({"thermal": firmware / "profile"} if firmware else {})}
+    tcc = _tcc()
+    paths = {"turbo": TURBO, **({"thermal": firmware / "profile"} if firmware else {}),
+             **({"tcc": tcc} if tcc else {})}
     profile = PRESETS[mode][0]
-    targets = _targets(mode, firmware, before["turbo"])
+    targets = _targets(mode, firmware, before["turbo"], tcc)
+    if "tcc" in targets and mode == "gaming" and not TCC_STOCK.exists():
+        SHARED.mkdir(mode=0o755, exist_ok=True)
+        TCC_STOCK.write_text(before["tcc"] + "\n")
     written = []
     profile_requested = False
     try:
@@ -145,6 +174,8 @@ def apply(mode: str) -> dict:
         after = describe()
         if after["mode"] != mode:
             raise OSError("The system power profile, Turbo Boost or Dell thermal readback did not match.")
+        if mode == "gaming":
+            _start_fan_hold()
         return after
     except OSError as e:
         failures = []
@@ -163,6 +194,72 @@ def apply(mode: str) -> dict:
         raise
 
 
+def _smm_pwms() -> list[Path]:
+    hwmon = next((h for h in Path("/sys/class/hwmon").glob("*") if _read(h / "name") == "dell_smm"), None)
+    return sorted(hwmon.glob("pwm[0-9]")) if hwmon else []
+
+
+def _start_fan_hold() -> None:
+    """Hold the fans in a small root service that stops when Gaming ends."""
+    if "dell" not in _read(Path("/sys/class/dmi/id/sys_vendor")).lower():
+        return
+    subprocess.run(["/usr/bin/systemd-run", "--unit", FAN_UNIT, "--collect", "--quiet",
+                    sys.executable, "-I", str(Path(__file__).resolve()), "fanhold"],
+                   capture_output=True, timeout=10, check=False)
+
+
+def _gaming_on(tcc: Path | None, check_profile: bool) -> bool:
+    if _read(TURBO) == "1" or (tcc and _read(tcc) != GAMING_TCC):
+        return False
+    if check_profile:
+        try:
+            return _ctl("get") == "performance"
+        except OSError:
+            return False
+    return True
+
+
+def hold_fans() -> None:
+    """While Gaming is on, ask Dell's fan driver for top speed every second.
+
+    The firmware takes the fans back within a few seconds, so one request is
+    not enough. When Gaming ends the firmware gets the fans back.
+    """
+    import fcntl
+    import shutil
+    import time
+
+    SHARED.mkdir(mode=0o755, exist_ok=True)
+    fd = os.open(FAN_LOCK, os.O_NOFOLLOW | os.O_CLOEXEC | os.O_CREAT | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # another app already holds them
+        pwms = _smm_pwms()
+        if not pwms:
+            modprobe = shutil.which("modprobe") or "/usr/sbin/modprobe"
+            subprocess.run([modprobe, "dell-smm-hwmon", "ignore_dmi=1"],
+                           capture_output=True, timeout=20, check=False)
+            pwms = _smm_pwms()
+        tcc, tick = _tcc(), 0
+        try:
+            while pwms and _gaming_on(tcc, tick % 5 == 0):
+                for pwm in pwms:
+                    try:
+                        pwm.write_text("255\n")
+                    except OSError:
+                        pass
+                tick += 1
+                time.sleep(1)
+        finally:
+            for pwm in pwms:
+                try:
+                    pwm.write_text("128\n")
+                except OSError:
+                    pass
+
+
 def _locked(mode: str) -> dict:
     import fcntl
 
@@ -177,6 +274,11 @@ def main(args: list[str]) -> int:
         print(json.dumps(describe()))
         return 0
     try:
+        if args == ["fanhold"]:
+            if os.geteuid() != 0:
+                raise OSError("Holding the fans runs as root.")
+            hold_fans()
+            return 0
         if args == ["boot"]:
             # Run by the boot service: start every session in Balanced.
             if os.geteuid() != 0:
