@@ -94,6 +94,12 @@ def describe() -> dict:
         for mode, (target, _turbo, target_thermal) in PRESETS.items():
             if target in supported and (not firmware or target_thermal in choices):
                 available.append(mode)
+    # Without Turbo Boost control or a Dell Cool mode, Cool would run exactly
+    # like Balanced, and the two could not be told apart, so it is not offered.
+    if {"cool", "balanced"} <= set(available) and (
+            (PRESETS["cool"][0], _targets("cool", firmware, turbo))
+            == (PRESETS["balanced"][0], _targets("balanced", firmware, turbo))):
+        available.remove("cool")
     current = {"turbo": turbo, "thermal": thermal}
     mode = next((m for m in available if PRESETS[m][0] == profile
                  and all(current[f] == v for f, v in _targets(m, firmware, turbo).items())), "")
