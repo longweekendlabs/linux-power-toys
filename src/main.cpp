@@ -207,6 +207,12 @@ public:
         // inhibition, so the inhibitions alone are not enough.
         activity.setInterval(20'000);
         connect(&activity, &QTimer::timeout, this, &Awake::simulateActivity);
+        // Other apps (Topivo, a video player) can keep the session awake too.
+        // Plasma combines every request; this only reports them.
+        QDBusConnection::sessionBus().connect(policy, policyPath, u"org.freedesktop.DBus.Properties"_s,
+                                              u"PropertiesChanged"_s, this,
+                                              SLOT(readOthers()));
+        readOthers();
     }
 
     ~Awake() override { release(); }
@@ -279,6 +285,7 @@ public:
     int durationMinutes() const { return sessionMinutes; }
     bool screenOn() const { return keepScreen; }
     bool isEffective() const { return suspendActive && (!keepScreen || displayActive); }
+    const QStringList &otherApps() const { return others; }
     const QIcon &trayIcon() const { return awakeTrayIcon(isEffective() ? mode : Mode::Passive); }
 
 signals:
@@ -336,6 +343,43 @@ private:
     }
 
 private slots:
+    void readOthers()
+    {
+        auto call = QDBusMessage::createMethodCall(policy, policyPath, u"org.freedesktop.DBus.Properties"_s,
+                                                   u"Get"_s);
+        call << policy << u"ActiveInhibitions"_s;
+        auto *pending = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call), this);
+        connect(pending, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *watch) {
+            const QDBusPendingReply<QDBusVariant> reply = *watch;
+            watch->deleteLater();
+            if (!reply.isValid()) {
+                return;
+            }
+            QStringList found;
+            const auto argument = reply.value().variant().value<QDBusArgument>();
+            argument.beginArray();
+            while (!argument.atEnd()) {
+                QString what, who, why, type;
+                uint flags = 0;
+                argument.beginStructure();
+                argument >> what >> who >> why >> type >> flags;
+                argument.endStructure();
+                if (!(flags & activeInhibition) || (who == u"Linux Power Toys" && why == u"Always Awake")) {
+                    continue;
+                }
+                const auto name = who.section(u'/', -1).isEmpty() ? why : who.section(u'/', -1);
+                if (!name.isEmpty() && !found.contains(name)) {
+                    found << name;
+                }
+            }
+            argument.endArray();
+            if (found != others) {
+                others = found;
+                emit changed();
+            }
+        });
+    }
+
     void policyPropertiesChanged(const QString &interface, const QVariantMap &properties,
                                  const QStringList &invalidated)
     {
@@ -458,6 +502,7 @@ private:
     bool keepScreen;
     bool suspendActive = false;
     bool displayActive = false;
+    QStringList others;
 };
 
 class Toggle final : public QCheckBox {
@@ -1276,6 +1321,9 @@ private:
         auto *menu = new QMenu;
         awakeStatus = menu->addAction(QString());
         awakeStatus->setEnabled(false);
+        awakeOthers = menu->addAction(QString());
+        awakeOthers->setEnabled(false);
+        awakeOthers->setVisible(false);
         menu->addSeparator();
         passive = menu->addAction(tr("Use power settings"));
         connect(passive, &QAction::triggered, this, [this] { setMode(Mode::Passive, {}); });
@@ -1429,8 +1477,20 @@ private:
             state = tr("Awake for %1, until %2").arg(durationLabel(awake->durationMinutes()),
                                                      end.toString(u"HH:mm"_s));
         }
+        QString otherText;
+        if (const auto &others = awake->otherApps(); !others.isEmpty()) {
+            const auto names = others.mid(0, 3).join(u", "_s);
+            const bool one = others.size() == 1;
+            if (mode == Mode::Passive) {
+                otherText = (one ? tr("%1 is keeping the computer awake") : tr("%1 are keeping the computer awake")).arg(names);
+            } else {
+                otherText = (one ? tr("%1 is also keeping it awake") : tr("%1 are also keeping it awake")).arg(names);
+            }
+        }
         awakeStatus->setText(state);
-        awakeTray->setToolTip(glyph, tr("Always Awake"), state);
+        awakeOthers->setText(otherText);
+        awakeOthers->setVisible(!otherText.isEmpty());
+        awakeTray->setToolTip(glyph, tr("Always Awake"), otherText.isEmpty() ? state : state + u'\n' + otherText);
     }
 
     QSettings settings;
@@ -1452,6 +1512,7 @@ private:
     QAction *toolboxDrawer{};
     QAction *passive{};
     QAction *awakeStatus{};
+    QAction *awakeOthers{};
     QList<std::pair<int, QAction *>> durationActions;
     QAction *timedAction{};
     QAction *untilAction{};

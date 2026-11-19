@@ -20,6 +20,7 @@
 
 - The Power tray menu, its tooltip and Settings show live CPU and GPU temperature, CPU clock and fan speeds.
 - Quit Linux Power Toys from the toolbox tray menu. Your tool choices stay as they are for the next login.
+- The Always Awake menu and tooltip name any other app that is keeping the computer awake, such as Topivo or a video player. Plasma combines every request, so turning Always Awake off does not cancel theirs.
 
 ## [0.2.1] - 2026-11-16
 
