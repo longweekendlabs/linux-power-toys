@@ -11,6 +11,8 @@
 ### Fixed
 
 - Gaming no longer lets the CPU sit at 100 °C with the fans stopped. It makes the CPU slow itself at 80 °C instead of 100 °C (Intel TCC offset) and holds the fans at their top manual speed four times a second, so they no longer dip or stop at idle. If Dell's Performance fan control gets stuck and stops the fans while the CPU is hot, Gaming falls back to Dell Balanced. Every other mode returns the limit to what it was.
+- Cool also holds the fans at top speed instead of waiting for heat.
+- Leaving Gaming no longer pins the fans at about 2400 RPM.
 - Gaming no longer pushes an idle desktop to 4.1 GHz. It keeps the balanced CPU hint, so Turbo Boost runs only when a game or other work needs it (idle: 54 °C instead of 63 °C on average).
 - The laptop now really starts each boot in Balanced. The boot service was ordered in a loop with the power profiles service, and systemd skipped it.
 - Keep screen on now also stops Plasma's idle screen lock, which had been locking and turning off the display while Always Awake was on. Keep screen on is now on by default.

@@ -189,7 +189,7 @@ def apply(mode: str) -> dict:
         after = describe()
         if after["mode"] != mode:
             raise OSError("The system power profile, Turbo Boost or Dell thermal readback did not match.")
-        if mode == "gaming":
+        if mode in ("cool", "gaming"):
             _start_fan_hold()
         return after
     except OSError as e:
@@ -215,7 +215,7 @@ def _smm_pwms() -> list[Path]:
 
 
 def _start_fan_hold() -> None:
-    """Hold the fans in a small root service that stops when Gaming ends."""
+    """Hold the fans in a small root service that stops when Cool or Gaming ends."""
     if "dell" not in _read(Path("/sys/class/dmi/id/sys_vendor")).lower():
         return
     subprocess.run(["/usr/bin/systemd-run", "--unit", FAN_UNIT, "--collect", "--quiet",
@@ -223,12 +223,14 @@ def _start_fan_hold() -> None:
                    capture_output=True, timeout=10, check=False)
 
 
-def _gaming_on(tcc: Path | None, firmware: Path | None) -> bool:
+def _held_mode(tcc: Path | None, firmware: Path | None) -> str:
+    """Cool or Gaming, from cheap sysfs reads, else "" when the fans go back."""
+    thermal = _read(firmware / "profile") if firmware else ""
     if _read(TURBO) == "1":
-        return False
+        return "cool" if thermal == PRESETS["cool"][2] else ""
     if tcc:
-        return _read(tcc) == GAMING_TCC
-    return bool(firmware) and _read(firmware / "profile") == PRESETS["gaming"][2]
+        return "gaming" if _read(tcc) == GAMING_TCC else ""
+    return "gaming" if thermal == PRESETS["gaming"][2] else ""
 
 
 def _fans_stopped_hot(pwms: list[Path]) -> bool:
@@ -242,7 +244,7 @@ def _fans_stopped_hot(pwms: list[Path]) -> bool:
 
 
 def hold_fans() -> None:
-    """While Gaming is on, ask Dell's fan driver for top speed 4 times a second.
+    """In Cool and Gaming, ask Dell's fan driver for top speed 4 times a second.
 
     The firmware pulls the fans back within a second or two, and in Performance
     it stops them at idle, so a slower request rate lets them dip audibly.
@@ -268,7 +270,7 @@ def hold_fans() -> None:
         firmware = _firmware()
         # Nothing is sent on the way out. Setting "low" there left the fans pinned
         # at about 2400 RPM at 100 C; the firmware takes them back from "high".
-        while pwms and _gaming_on(tcc, firmware):
+        while pwms and (held := _held_mode(tcc, firmware)):
             for pwm in pwms:
                 try:
                     pwm.write_text("255\n")
@@ -277,7 +279,8 @@ def hold_fans() -> None:
             # Watchdog: fans stopped while the CPU is hot means the Dell
             # controller is stuck in Performance; Balanced still runs them.
             stalled = stalled + 1 if _fans_stopped_hot(pwms) else 0
-            if stalled >= 20 and firmware and _read(firmware / "profile") != GAMING_FALLBACK:
+            if (held == "gaming" and stalled >= 20 and firmware
+                    and _read(firmware / "profile") != GAMING_FALLBACK):
                 try:
                     _write(firmware / "profile", GAMING_FALLBACK)
                 except OSError:
