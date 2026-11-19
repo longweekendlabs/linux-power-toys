@@ -245,7 +245,7 @@ def hold_fans() -> None:
     """While Gaming is on, ask Dell's fan driver for top speed 4 times a second.
 
     The firmware pulls the fans back within a second or two, and in Performance
-    it stops them at idle, so a slower request rate lets them dip audibly. When Gaming ends the firmware gets the fans back.
+    it stops them at idle, so a slower request rate lets them dip audibly.
     """
     import fcntl
     import shutil
@@ -266,28 +266,23 @@ def hold_fans() -> None:
             pwms = _smm_pwms()
         tcc, stalled = _tcc(), 0
         firmware = _firmware()
-        try:
-            while pwms and _gaming_on(tcc, firmware):
-                for pwm in pwms:
-                    try:
-                        pwm.write_text("255\n")
-                    except OSError:
-                        pass
-                # Watchdog: fans stopped while the CPU is hot means the Dell
-                # controller is stuck in Performance; Balanced still runs them.
-                stalled = stalled + 1 if _fans_stopped_hot(pwms) else 0
-                if stalled >= 20 and firmware and _read(firmware / "profile") != GAMING_FALLBACK:
-                    try:
-                        _write(firmware / "profile", GAMING_FALLBACK)
-                    except OSError:
-                        pass
-                time.sleep(0.25)
-        finally:
+        # Nothing is sent on the way out. Setting "low" there left the fans pinned
+        # at about 2400 RPM at 100 C; the firmware takes them back from "high".
+        while pwms and _gaming_on(tcc, firmware):
             for pwm in pwms:
                 try:
-                    pwm.write_text("128\n")
+                    pwm.write_text("255\n")
                 except OSError:
                     pass
+            # Watchdog: fans stopped while the CPU is hot means the Dell
+            # controller is stuck in Performance; Balanced still runs them.
+            stalled = stalled + 1 if _fans_stopped_hot(pwms) else 0
+            if stalled >= 20 and firmware and _read(firmware / "profile") != GAMING_FALLBACK:
+                try:
+                    _write(firmware / "profile", GAMING_FALLBACK)
+                except OSError:
+                    pass
+            time.sleep(0.25)
 
 
 def _locked(mode: str) -> dict:
