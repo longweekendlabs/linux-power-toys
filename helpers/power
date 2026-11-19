@@ -32,18 +32,21 @@ SYSTEM_PROFILES = ("power-saver", "balanced", "performance")
 # Measured on a Dell G3 3590 under full CPU load (2026-11-19):
 # - Turbo off holds about 66 C at 24 W. With Turbo on the CPU bursts to 90 W and
 #   reaches 100 C within a second, faster than any fan can react.
-# - Dell's Performance firmware mode left both fans at 0 RPM at 100 C, while
-#   Dell Balanced ran them at about 3400 RPM, so Gaming uses Dell Balanced.
-# - Gaming lowers the CPU's own throttle point to 85 C (Intel TCC offset 15):
-#   full power below 85 C and about 2.9 GHz on all cores when hot. It also holds
-#   the fans at their top manual speed where the computer allows it.
+# - Dell Performance runs the fans at about 4870 RPM under load, but stops them
+#   when idle. Once its controller got stuck and left them at 0 RPM at 100 C
+#   until a power drain; Dell Balanced still ran them then (about 3400 RPM).
+# - Gaming lowers the CPU's own throttle point to 80 C (Intel TCC offset 20):
+#   full power below 80 C (85 C measured about 2.9 GHz on all cores). It holds
+#   the fans at their top manual speed four times a second, also when idle, and falls back to Dell
+#   Balanced if the fans stop while the CPU is hot.
 PRESETS = {  # system profile, intel_pstate no_turbo, Dell thermal mode
     "power-saver": ("power-saver", "1", "quiet"),
     "cool": ("balanced", "1", "cool"),
     "balanced": ("balanced", "0", "balanced"),
-    "gaming": ("performance", "0", "balanced"),
+    "gaming": ("performance", "0", "performance"),
 }
-GAMING_TCC = "15"  # degrees below the CPU's own limit, so 85 C on a 100 C part
+GAMING_FALLBACK = "balanced"  # Dell mode used when Performance stops the fans
+GAMING_TCC = "20"  # degrees below the CPU's own limit, so 80 C on a 100 C part
 TCC_GLOB = "/sys/bus/pci/devices/*/tcc_offset_degree_celsius"
 # Shared by every app that ships this helper, so any of them can undo Gaming.
 SHARED = Path("/run/power-modes")
@@ -124,8 +127,13 @@ def describe() -> dict:
             == (PRESETS["balanced"][0], _targets("balanced", firmware, turbo, tcc))):
         available.remove("cool")
     current = {"turbo": turbo, "thermal": thermal, "tcc": _read(tcc) if tcc else ""}
-    mode = next((m for m in available if PRESETS[m][0] == profile
-                 and all(current[f] == v for f, v in _targets(m, firmware, turbo, tcc).items())), "")
+    def matches(m: str) -> bool:
+        targets = _targets(m, firmware, turbo, tcc)
+        if m == "gaming" and current["thermal"] == GAMING_FALLBACK:
+            targets.pop("thermal", None)  # the fan watchdog's fallback
+        return PRESETS[m][0] == profile and all(current[f] == v for f, v in targets.items())
+
+    mode = next((m for m in available if matches(m)), "")
     return {
         "profile": profile,
         "turbo": turbo,
@@ -219,11 +227,21 @@ def _gaming_on(tcc: Path | None, check_profile: bool) -> bool:
     return True
 
 
-def hold_fans() -> None:
-    """While Gaming is on, ask Dell's fan driver for top speed every second.
+def _fans_stopped_hot(pwms: list[Path]) -> bool:
+    hwmon = pwms[0].parent
+    fans = [_read(f) for f in sorted(hwmon.glob("fan[0-9]_input"))]
+    if not fans or any(rpm not in ("", "0") for rpm in fans):
+        return False
+    core = next((h for h in Path("/sys/class/hwmon").glob("*") if _read(h / "name") == "coretemp"), None)
+    temp = _read(core / "temp1_input") if core else ""
+    return temp.isdigit() and int(temp) >= 80000
 
-    The firmware takes the fans back within a few seconds, so one request is
-    not enough. When Gaming ends the firmware gets the fans back.
+
+def hold_fans() -> None:
+    """While Gaming is on, ask Dell's fan driver for top speed 4 times a second.
+
+    The firmware pulls the fans back within a second or two, and in Performance
+    it stops them at idle, so a slower request rate lets them dip audibly. When Gaming ends the firmware gets the fans back.
     """
     import fcntl
     import shutil
@@ -242,16 +260,25 @@ def hold_fans() -> None:
             subprocess.run([modprobe, "dell-smm-hwmon", "ignore_dmi=1"],
                            capture_output=True, timeout=20, check=False)
             pwms = _smm_pwms()
-        tcc, tick = _tcc(), 0
+        tcc, tick, stalled = _tcc(), 0, 0
+        firmware = _firmware()
         try:
-            while pwms and _gaming_on(tcc, tick % 5 == 0):
+            while pwms and _gaming_on(tcc, tick % 20 == 0):
                 for pwm in pwms:
                     try:
                         pwm.write_text("255\n")
                     except OSError:
                         pass
+                # Watchdog: fans stopped while the CPU is hot means the Dell
+                # controller is stuck in Performance; Balanced still runs them.
+                stalled = stalled + 1 if _fans_stopped_hot(pwms) else 0
+                if stalled >= 20 and firmware and _read(firmware / "profile") != GAMING_FALLBACK:
+                    try:
+                        _write(firmware / "profile", GAMING_FALLBACK)
+                    except OSError:
+                        pass
                 tick += 1
-                time.sleep(1)
+                time.sleep(0.25)
         finally:
             for pwm in pwms:
                 try:

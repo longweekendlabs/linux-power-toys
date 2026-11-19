@@ -9,4 +9,4 @@ Type=oneshot
 ExecStart=/usr/libexec/linux-power-toys/power boot
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=graphical.target

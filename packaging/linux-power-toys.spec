@@ -1,6 +1,6 @@
 Name:           linux-power-toys
 Version:        0.2.1
-Release:        0.7.preview%{?dist}
+Release:        0.8.preview%{?dist}
 Summary:        Desktop utilities for KDE Plasma
 License:        MIT
 Source0:        %{name}-%{version}.tar.gz
@@ -42,5 +42,5 @@ DESTDIR=%{buildroot} cmake --install build
 %{_libexecdir}/linux-power-toys/
 %{_datadir}/polkit-1/actions/org.longweekendlabs.LinuxPowerToys.policy
 %{_prefix}/lib/systemd/system/linux-power-toys-power-boot.service
-%{_prefix}/lib/systemd/system/multi-user.target.wants/linux-power-toys-power-boot.service
+%{_prefix}/lib/systemd/system/graphical.target.wants/linux-power-toys-power-boot.service
 %dir %{_localstatedir}/lib/linux-power-toys

@@ -10,7 +10,8 @@
 
 ### Fixed
 
-- Gaming no longer lets the CPU sit at 100 °C with the fans stopped. Dell's Performance firmware mode left both fans at 0 RPM under full load, so Gaming now uses Dell Balanced, holds the fans at their top manual speed every second, and makes the CPU slow itself at 85 °C instead of 100 °C (Intel TCC offset). Every other mode returns the limit to what it was.
+- Gaming no longer lets the CPU sit at 100 °C with the fans stopped. It makes the CPU slow itself at 80 °C instead of 100 °C (Intel TCC offset) and holds the fans at their top manual speed four times a second, so they no longer dip or stop at idle. If Dell's Performance fan control gets stuck and stops the fans while the CPU is hot, Gaming falls back to Dell Balanced. Every other mode returns the limit to what it was.
+- The laptop now really starts each boot in Balanced. The boot service was ordered in a loop with the power profiles service, and systemd skipped it.
 - Keep screen on now also stops Plasma's idle screen lock, which had been locking and turning off the display while Always Awake was on. Keep screen on is now on by default.
 - Always Awake now keeps resetting the idle timer while Keep screen on is set, because Plasma could still lock the screen while the app held its request.
 - The coffee cup, its menu and its tooltip now show the session once Plasma confirms it, including the chosen duration and end time.
