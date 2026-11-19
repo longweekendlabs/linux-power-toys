@@ -479,7 +479,7 @@ private:
     QString gpu;
     QStringList fans;
     QStringList freqs;
-    QTimer timer;
+    QTimer timer{this}; // a child, so moveToThread() moves it with the worker
 };
 } // namespace
 
