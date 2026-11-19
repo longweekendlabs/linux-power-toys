@@ -37,13 +37,16 @@ SYSTEM_PROFILES = ("power-saver", "balanced", "performance")
 #   until a power drain; Dell Balanced still ran them then (about 3400 RPM).
 # - Gaming lowers the CPU's own throttle point to 80 C (Intel TCC offset 20):
 #   full power below 80 C (85 C measured about 2.9 GHz on all cores). It holds
-#   the fans at their top manual speed four times a second, also when idle, and falls back to Dell
+#   the fans at their top manual speed four times a second, also when idle,
+#   like MSI's Cooler Boost. It keeps the balanced CPU hint: the "performance"
+#   profile pushed an idle desktop to 4.1 GHz and 63 C on average, the balanced
+#   hint 2.0 GHz and 54 C, while a game still gets full Turbo Boost. and falls back to Dell
 #   Balanced if the fans stop while the CPU is hot.
 PRESETS = {  # system profile, intel_pstate no_turbo, Dell thermal mode
     "power-saver": ("power-saver", "1", "quiet"),
     "cool": ("balanced", "1", "cool"),
     "balanced": ("balanced", "0", "balanced"),
-    "gaming": ("performance", "0", "performance"),
+    "gaming": ("balanced", "0", "performance"),
 }
 GAMING_FALLBACK = "balanced"  # Dell mode used when Performance stops the fans
 GAMING_TCC = "20"  # degrees below the CPU's own limit, so 80 C on a 100 C part
@@ -126,6 +129,10 @@ def describe() -> dict:
             (PRESETS["cool"][0], _targets("cool", firmware, turbo, tcc))
             == (PRESETS["balanced"][0], _targets("balanced", firmware, turbo, tcc))):
         available.remove("cool")
+    # Without a Dell mode or the throttle point, Gaming is Balanced plus fans.
+    if {"gaming", "balanced"} <= set(available) and (
+            _targets("gaming", firmware, turbo, tcc).keys() <= {"turbo"}):
+        available.remove("gaming")
     current = {"turbo": turbo, "thermal": thermal, "tcc": _read(tcc) if tcc else ""}
     def matches(m: str) -> bool:
         targets = _targets(m, firmware, turbo, tcc)
@@ -216,15 +223,12 @@ def _start_fan_hold() -> None:
                    capture_output=True, timeout=10, check=False)
 
 
-def _gaming_on(tcc: Path | None, check_profile: bool) -> bool:
-    if _read(TURBO) == "1" or (tcc and _read(tcc) != GAMING_TCC):
+def _gaming_on(tcc: Path | None, firmware: Path | None) -> bool:
+    if _read(TURBO) == "1":
         return False
-    if check_profile:
-        try:
-            return _ctl("get") == "performance"
-        except OSError:
-            return False
-    return True
+    if tcc:
+        return _read(tcc) == GAMING_TCC
+    return bool(firmware) and _read(firmware / "profile") == PRESETS["gaming"][2]
 
 
 def _fans_stopped_hot(pwms: list[Path]) -> bool:
@@ -260,10 +264,10 @@ def hold_fans() -> None:
             subprocess.run([modprobe, "dell-smm-hwmon", "ignore_dmi=1"],
                            capture_output=True, timeout=20, check=False)
             pwms = _smm_pwms()
-        tcc, tick, stalled = _tcc(), 0, 0
+        tcc, stalled = _tcc(), 0
         firmware = _firmware()
         try:
-            while pwms and _gaming_on(tcc, tick % 20 == 0):
+            while pwms and _gaming_on(tcc, firmware):
                 for pwm in pwms:
                     try:
                         pwm.write_text("255\n")
@@ -277,7 +281,6 @@ def hold_fans() -> None:
                         _write(firmware / "profile", GAMING_FALLBACK)
                     except OSError:
                         pass
-                tick += 1
                 time.sleep(0.25)
         finally:
             for pwm in pwms:
