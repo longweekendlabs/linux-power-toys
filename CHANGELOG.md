@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Power has four modes, and each one sets the system profile, Turbo Boost and the Dell thermal mode together: Power Saver (Turbo off, Dell Quiet), Cool (Turbo off, Dell Cool), Balanced (Turbo on, Dell Balanced) and Gaming (Turbo on, Dell Performance). Performance is gone: on a Dell G3 it ran exactly like Balanced. Power Saver used to leave Turbo on and reached 100 °C under load.
+- Power has four modes, and each one sets the system profile, Turbo Boost and the Dell thermal mode together: Power Saver (Turbo off, Dell Quiet), Cool (Turbo off, Dell Cool), Balanced (Turbo on, Dell Balanced) and Gaming (Turbo on, Dell Balanced, 80 °C limit). Performance is gone: on a Dell G3 it ran exactly like Balanced. Power Saver used to leave Turbo on and reached 100 °C under load.
 - The laptop starts each boot in Cool, with Turbo Boost off; turning Power off returns it to Balanced.
 - On computers without Turbo Boost control or a Dell Cool mode, Power no longer offers Cool, which would have run exactly like Balanced.
 

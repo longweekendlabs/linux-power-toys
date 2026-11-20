@@ -37,6 +37,9 @@ SYSTEM_PROFILES = ("power-saver", "balanced", "performance")
 #   the balanced CPU hint: the "performance" profile pushed an idle desktop to
 #   4.1 GHz and 63 C on average, the balanced hint 2.0 GHz and 54 C, while a
 #   game still gets full Turbo Boost.
+# - Gaming uses Dell Balanced fan control: Dell Performance left the fans off
+#   for about 45 s at 80 C under full load, while Balanced starts them within
+#   about 10 s.
 # - The fans are left to Dell's firmware in every mode. Forcing them from
 #   Linux fought the firmware (audible pulsing), and the firmware's own fan
 #   control works with Dell's original fans; a pair of clone fans had confused it.
@@ -44,7 +47,7 @@ PRESETS = {  # system profile, intel_pstate no_turbo, Dell thermal mode
     "power-saver": ("power-saver", "1", "quiet"),
     "cool": ("balanced", "1", "cool"),
     "balanced": ("balanced", "0", "balanced"),
-    "gaming": ("balanced", "0", "performance"),
+    "gaming": ("balanced", "0", "balanced"),
 }
 GAMING_TCC = "20"  # degrees below the CPU's own limit, so 80 C on a 100 C part
 TCC_GLOB = "/sys/bus/pci/devices/*/tcc_offset_degree_celsius"
@@ -124,12 +127,14 @@ def describe() -> dict:
             (PRESETS["cool"][0], _targets("cool", firmware, turbo, tcc))
             == (PRESETS["balanced"][0], _targets("balanced", firmware, turbo, tcc))):
         available.remove("cool")
-    # Without a Dell mode or the throttle point, Gaming is Balanced plus fans.
+    # Without the throttle point, Gaming would run exactly like Balanced.
     if {"gaming", "balanced"} <= set(available) and (
-            _targets("gaming", firmware, turbo, tcc).keys() <= {"turbo"}):
+            (PRESETS["gaming"][0], _targets("gaming", firmware, turbo, tcc))
+            == (PRESETS["balanced"][0], _targets("balanced", firmware, turbo, tcc))):
         available.remove("gaming")
     current = {"turbo": turbo, "thermal": thermal, "tcc": _read(tcc) if tcc else ""}
-    mode = next((m for m in available if PRESETS[m][0] == profile
+    # Gaming first: it differs from Balanced only by the throttle point.
+    mode = next((m for m in reversed(available) if PRESETS[m][0] == profile
                  and all(current[f] == v for f, v in _targets(m, firmware, turbo, tcc).items())), "")
     return {
         "profile": profile,
