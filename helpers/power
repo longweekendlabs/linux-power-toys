@@ -4,7 +4,7 @@
 Each mode sets the system power profile, Intel Turbo Boost and, on Dell
 laptops, the firmware thermal mode together. Turbo Boost and the Dell mode
 are root-only, so changes go through Linux Power Toys's administrator approval.
-The boot service returns the computer to Balanced at startup.
+The boot service starts the computer in Cool.
 """
 from __future__ import annotations
 
@@ -212,11 +212,14 @@ def main(args: list[str]) -> int:
         return 0
     try:
         if args == ["boot"]:
-            # Run by the boot service: start every session in Balanced.
+            # Run by the boot service: start every session in Cool (Turbo off),
+            # or in Balanced where the computer has no Cool mode.
             if os.geteuid() != 0:
                 raise OSError("The boot reset runs as root.")
-            if "balanced" in describe()["available"]:
-                _locked("balanced")
+            available = describe()["available"]
+            start = next((m for m in ("cool", "balanced") if m in available), "")
+            if start:
+                _locked(start)
             return 0
         if len(args) != 2 or args[0] != "apply" or args[1] not in MODE_NAMES:
             print("Expected status, boot or a supported power mode.", file=sys.stderr)

@@ -16,7 +16,7 @@ Use the coffee cup in the tray to keep your computer awake for a duration, until
 
 ## Switch power profiles from the tray
 
-Click the Power icon with either mouse button to open the profile menu. Choose Power Saver, Cool, Balanced or Gaming. Each mode sets Fedora's power profile, Turbo Boost and, on supported Dell laptops, the thermal mode together, after one-time administrator approval. Gaming keeps full power and makes the processor slow itself at 80 °C instead of 100 °C. Your laptop starts every boot in Balanced, and the menu shows live CPU and GPU temperatures and fan speeds. The icon changes shape and color to show the confirmed active profile.
+Click the Power icon with either mouse button to open the profile menu. Choose Power Saver, Cool, Balanced or Gaming. Each mode sets Fedora's power profile, Turbo Boost and, on supported Dell laptops, the thermal mode together, after one-time administrator approval. Gaming keeps full power and makes the processor slow itself at 80 °C instead of 100 °C. Your laptop starts every boot in Cool, and the menu shows live CPU and GPU temperatures and fan speeds. The icon changes shape and color to show the confirmed active profile.
 
 <img src="docs/screenshots/power-menu.png" width="390" alt="Power menu with all five profiles and Cool selected on a supported Dell">
 
