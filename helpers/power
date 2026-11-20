@@ -4,7 +4,7 @@
 Each mode sets the system power profile, Intel Turbo Boost and, on Dell
 laptops, the firmware thermal mode together. Turbo Boost and the Dell mode
 are root-only, so changes go through Linux Power Toys's administrator approval.
-The boot service starts the computer in Cool.
+The boot service returns the computer to Balanced at startup.
 """
 from __future__ import annotations
 
@@ -29,33 +29,28 @@ MODE_NAMES = {
 }
 SYSTEM_PROFILES = ("power-saver", "balanced", "performance")
 # Each mode sets all three, so the laptop is never left half in one mode.
-# Measured on a Dell G3 3590 under full CPU load (2026-11-19):
-# - Turbo off holds about 66 C at 24 W. With Turbo on the CPU bursts to 90 W and
+# Measured on a Dell G3 3590 under full CPU load (2026-11-19/20):
+# - Turbo off holds about 66-74 C. With Turbo on the CPU bursts to 90 W and
 #   reaches 100 C within a second, faster than any fan can react.
-# - Dell Performance runs the fans at about 4870 RPM under load, but stops them
-#   when idle. Once its controller got stuck and left them at 0 RPM at 100 C
-#   until a power drain; Dell Balanced still ran them then (about 3400 RPM).
 # - Gaming lowers the CPU's own throttle point to 80 C (Intel TCC offset 20):
-#   full power below 80 C (85 C measured about 2.9 GHz on all cores). It holds
-#   the fans at their top manual speed four times a second, also when idle,
-#   like MSI's Cooler Boost. It keeps the balanced CPU hint: the "performance"
-#   profile pushed an idle desktop to 4.1 GHz and 63 C on average, the balanced
-#   hint 2.0 GHz and 54 C, while a game still gets full Turbo Boost. and falls back to Dell
-#   Balanced if the fans stop while the CPU is hot.
+#   full power below 80 C, about 2.9 GHz on all cores at the limit. It keeps
+#   the balanced CPU hint: the "performance" profile pushed an idle desktop to
+#   4.1 GHz and 63 C on average, the balanced hint 2.0 GHz and 54 C, while a
+#   game still gets full Turbo Boost.
+# - The fans are left to Dell's firmware in every mode. Forcing them from
+#   Linux fought the firmware (audible pulsing), and the firmware's own fan
+#   control works with Dell's original fans; a pair of clone fans had confused it.
 PRESETS = {  # system profile, intel_pstate no_turbo, Dell thermal mode
     "power-saver": ("power-saver", "1", "quiet"),
     "cool": ("balanced", "1", "cool"),
     "balanced": ("balanced", "0", "balanced"),
     "gaming": ("balanced", "0", "performance"),
 }
-GAMING_FALLBACK = "balanced"  # Dell mode used when Performance stops the fans
 GAMING_TCC = "20"  # degrees below the CPU's own limit, so 80 C on a 100 C part
 TCC_GLOB = "/sys/bus/pci/devices/*/tcc_offset_degree_celsius"
 # Shared by every app that ships this helper, so any of them can undo Gaming.
 SHARED = Path("/run/power-modes")
 TCC_STOCK = SHARED / "tcc-stock"
-FAN_LOCK = SHARED / "fan-hold.lock"
-FAN_UNIT = "linux-power-toys-fan-hold"
 TURBO = Path("/sys/devices/system/cpu/intel_pstate/no_turbo")
 PLATFORM = Path("/sys/class/platform-profile")
 PPD = "/usr/bin/powerprofilesctl"
@@ -134,13 +129,8 @@ def describe() -> dict:
             _targets("gaming", firmware, turbo, tcc).keys() <= {"turbo"}):
         available.remove("gaming")
     current = {"turbo": turbo, "thermal": thermal, "tcc": _read(tcc) if tcc else ""}
-    def matches(m: str) -> bool:
-        targets = _targets(m, firmware, turbo, tcc)
-        if m == "gaming" and current["thermal"] == GAMING_FALLBACK:
-            targets.pop("thermal", None)  # the fan watchdog's fallback
-        return PRESETS[m][0] == profile and all(current[f] == v for f, v in targets.items())
-
-    mode = next((m for m in available if matches(m)), "")
+    mode = next((m for m in available if PRESETS[m][0] == profile
+                 and all(current[f] == v for f, v in _targets(m, firmware, turbo, tcc).items())), "")
     return {
         "profile": profile,
         "turbo": turbo,
@@ -189,8 +179,6 @@ def apply(mode: str) -> dict:
         after = describe()
         if after["mode"] != mode:
             raise OSError("The system power profile, Turbo Boost or Dell thermal readback did not match.")
-        if mode in ("cool", "gaming"):
-            _start_fan_hold()
         return after
     except OSError as e:
         failures = []
@@ -209,85 +197,6 @@ def apply(mode: str) -> dict:
         raise
 
 
-def _smm_pwms() -> list[Path]:
-    hwmon = next((h for h in Path("/sys/class/hwmon").glob("*") if _read(h / "name") == "dell_smm"), None)
-    return sorted(hwmon.glob("pwm[0-9]")) if hwmon else []
-
-
-def _start_fan_hold() -> None:
-    """Hold the fans in a small root service that stops when Cool or Gaming ends."""
-    if "dell" not in _read(Path("/sys/class/dmi/id/sys_vendor")).lower():
-        return
-    subprocess.run(["/usr/bin/systemd-run", "--unit", FAN_UNIT, "--collect", "--quiet",
-                    sys.executable, "-I", str(Path(__file__).resolve()), "fanhold"],
-                   capture_output=True, timeout=10, check=False)
-
-
-def _held_mode(tcc: Path | None, firmware: Path | None) -> str:
-    """Cool or Gaming, from cheap sysfs reads, else "" when the fans go back."""
-    thermal = _read(firmware / "profile") if firmware else ""
-    if _read(TURBO) == "1":
-        return "cool" if thermal == PRESETS["cool"][2] else ""
-    if tcc:
-        return "gaming" if _read(tcc) == GAMING_TCC else ""
-    return "gaming" if thermal == PRESETS["gaming"][2] else ""
-
-
-def _fans_stopped_hot(pwms: list[Path]) -> bool:
-    hwmon = pwms[0].parent
-    fans = [_read(f) for f in sorted(hwmon.glob("fan[0-9]_input"))]
-    if not fans or any(rpm not in ("", "0") for rpm in fans):
-        return False
-    core = next((h for h in Path("/sys/class/hwmon").glob("*") if _read(h / "name") == "coretemp"), None)
-    temp = _read(core / "temp1_input") if core else ""
-    return temp.isdigit() and int(temp) >= 80000
-
-
-def hold_fans() -> None:
-    """In Cool and Gaming, ask Dell's fan driver for top speed 4 times a second.
-
-    The firmware pulls the fans back within a second or two, and in Performance
-    it stops them at idle, so a slower request rate lets them dip audibly.
-    """
-    import fcntl
-    import shutil
-    import time
-
-    SHARED.mkdir(mode=0o755, exist_ok=True)
-    fd = os.open(FAN_LOCK, os.O_NOFOLLOW | os.O_CLOEXEC | os.O_CREAT | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return  # another app already holds them
-        pwms = _smm_pwms()
-        if not pwms:
-            modprobe = shutil.which("modprobe") or "/usr/sbin/modprobe"
-            subprocess.run([modprobe, "dell-smm-hwmon", "ignore_dmi=1"],
-                           capture_output=True, timeout=20, check=False)
-            pwms = _smm_pwms()
-        tcc, stalled = _tcc(), 0
-        firmware = _firmware()
-        # Nothing is sent on the way out. Setting "low" there left the fans pinned
-        # at about 2400 RPM at 100 C; the firmware takes them back from "high".
-        while pwms and (held := _held_mode(tcc, firmware)):
-            for pwm in pwms:
-                try:
-                    pwm.write_text("255\n")
-                except OSError:
-                    pass
-            # Watchdog: fans stopped while the CPU is hot means the Dell
-            # controller is stuck in Performance; Balanced still runs them.
-            stalled = stalled + 1 if _fans_stopped_hot(pwms) else 0
-            if (held == "gaming" and stalled >= 20 and firmware
-                    and _read(firmware / "profile") != GAMING_FALLBACK):
-                try:
-                    _write(firmware / "profile", GAMING_FALLBACK)
-                except OSError:
-                    pass
-            time.sleep(0.25)
-
-
 def _locked(mode: str) -> dict:
     import fcntl
 
@@ -302,21 +211,12 @@ def main(args: list[str]) -> int:
         print(json.dumps(describe()))
         return 0
     try:
-        if args == ["fanhold"]:
-            if os.geteuid() != 0:
-                raise OSError("Holding the fans runs as root.")
-            hold_fans()
-            return 0
         if args == ["boot"]:
-            # Run by the boot service: start every session in Cool, with the fans
-            # held up. Dell's own fan control left them at 0 RPM at 99 C during
-            # a heavy startup in Balanced. Balanced is the fallback without Cool.
+            # Run by the boot service: start every session in Balanced.
             if os.geteuid() != 0:
                 raise OSError("The boot reset runs as root.")
-            available = describe()["available"]
-            start = next((m for m in ("cool", "balanced") if m in available), "")
-            if start:
-                _locked(start)
+            if "balanced" in describe()["available"]:
+                _locked("balanced")
             return 0
         if len(args) != 2 or args[0] != "apply" or args[1] not in MODE_NAMES:
             print("Expected status, boot or a supported power mode.", file=sys.stderr)

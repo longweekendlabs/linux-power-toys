@@ -1,5 +1,5 @@
 [Unit]
-Description=Start Linux Power Toys power modes in Cool
+Description=Start Linux Power Toys power modes in Balanced
 Wants=power-profiles-daemon.service
 After=power-profiles-daemon.service
 ConditionPathExists=/usr/bin/powerprofilesctl
