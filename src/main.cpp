@@ -36,6 +36,7 @@
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -580,7 +581,8 @@ public:
         row(home, names[PowerPage], tr("Switch power profiles from the tray."), powerHome, PowerPage);
         edgesHome->setAccessibleName(tr("Enable Touchpad Edges"));
         row(home, names[EdgesPage], tr("Slide along the touchpad edges for brightness and volume."), edgesHome, EdgesPage);
-        row(home, names[CleanerPage], tr("Preview and reclaim disk space."), new QLabel(tr("In development")), CleanerPage);
+        cleanerHome->setAccessibleName(tr("Enable Cleaner"));
+        row(home, names[CleanerPage], tr("Run BleachBit once a day, before your apps open."), cleanerHome, CleanerPage);
         drawerHome = new Toggle;
         drawerHome->setEnabled(false);
         drawerHome->setAccessibleName(tr("Enable Tray Icon Drawer"));
@@ -645,8 +647,36 @@ public:
         row(edges, tr("System access"), tr("One-time approval for Touchpad Edges and power modes."), edgesAccess);
         edges->addStretch();
 
-        auto *cleaner = page(names[CleanerPage], tr("Preview files before reclaiming disk space."), tr("In development"));
+        auto *cleaner = page(names[CleanerPage], tr("Clear history, caches and recent-file lists with BleachBit."), tr("Settings"));
+        cleanerPage->setAccessibleName(tr("Enable Cleaner"));
+        row(cleaner, tr("Clean automatically"),
+            tr("Once a day, at your first sign-in. It runs before Plasma opens your apps, "
+               "so nothing is open and nothing has to close."), cleanerPage);
+        cleanerDaily->setAccessibleName(tr("Also clean at 05:00"));
+        row(cleaner, tr("Also at 05:00"),
+            tr("For days the computer stays on. Apps that are open then are skipped until the next clean."),
+            cleanerDaily);
+        auto *openBleachBit = new QPushButton(tr("Open BleachBit"));
+        row(cleaner, tr("What to clean"),
+            tr("Uses the options you tick in BleachBit. Close BleachBit after changing them."), openBleachBit);
+        // The row's description doubles as the preview result.
+        cleanerPreview = row(cleaner, tr("Preview"), previewHint(), previewButton)->findChild<QLabel *>(u"muted"_s);
+        row(cleaner, tr("Clean now"), tr("Close browsers and apps first. Open ones are skipped."), cleanNowButton);
+        cleanerMessage->setWordWrap(true);
+        cleaner->addWidget(cleanerMessage);
         cleaner->addStretch();
+        connect(openBleachBit, &QPushButton::clicked, this, [] {
+            QProcess::startDetached(u"bleachbit"_s, {});
+        });
+        connect(previewButton, &QPushButton::clicked, this, [this] {
+            previewRunning = true;
+            emit previewCleaner();
+        });
+        connect(cleanNowButton, &QPushButton::clicked, this, &SettingsWindow::cleanNow);
+        for (auto *toggle : {cleanerHome, cleanerPage}) {
+            connect(toggle, &QCheckBox::toggled, this, [this](bool on) { emit scheduleCleaner(on, cleanerDaily->isChecked()); });
+        }
+        connect(cleanerDaily, &QCheckBox::toggled, this, [this](bool on) { emit scheduleCleaner(cleanerPage->isChecked(), on); });
 
         auto *drawer = page(names[DrawerPage], tr("Organize icons directly in the Plasma system tray."), tr("Settings"));
         drawerPage = new Toggle;
@@ -857,6 +887,41 @@ public:
         }
     }
 
+    void syncCleaner(const Cleaner &cleaner)
+    {
+        const bool available = Cleaner::available();
+        const bool on = Cleaner::scheduled();
+        const QSignalBlocker a(cleanerHome), b(cleanerPage), c(cleanerDaily);
+        for (auto *toggle : {cleanerHome, cleanerPage}) {
+            toggle->setChecked(on);
+            toggle->setEnabled(available);
+        }
+        cleanerDaily->setChecked(on && Cleaner::dailyTimer());
+        cleanerDaily->setEnabled(available && on);
+        previewButton->setEnabled(available && !cleaner.busy());
+        cleanNowButton->setEnabled(available && !cleaner.busy());
+        previewButton->setText(cleaner.busy() && previewRunning ? tr("Counting…") : tr("Preview"));
+        cleanNowButton->setText(cleaner.busy() && !previewRunning ? tr("Cleaning…") : tr("Clean now"));
+        if (!cleaner.busy()) previewRunning = false;
+        if (cleanerPreview) {
+            cleanerPreview->setText(cleaner.previewResult().isEmpty() ? previewHint() : cleaner.previewResult());
+        }
+        if (!available) {
+            cleanerMessage->setText(QStandardPaths::findExecutable(u"bleachbit"_s).isEmpty()
+                                        ? tr("Install BleachBit to use the Cleaner: sudo dnf install bleachbit")
+                                        : tr("The cleaner helper is missing. Reinstall Linux Power Toys."));
+        } else if (!cleaner.error().isEmpty()) {
+            cleanerMessage->setText(cleaner.error());
+        } else {
+            cleanerMessage->setText(cleaner.lastResult());
+        }
+    }
+
+    void setCleanerError(const QString &text)
+    {
+        if (!text.isEmpty()) cleanerMessage->setText(text);
+    }
+
     void setMessage(const QString &text) { message->setText(text); }
     QDateTime selectedEnd() const { return until->dateTime(); }
 
@@ -870,8 +935,13 @@ signals:
     void profileSelected(const QString &profile);
     void modeChanged(Mode mode, QDateTime end, int minutes);
     void screenChanged(bool enabled);
+    void scheduleCleaner(bool atLogin, bool daily);
+    void previewCleaner();
+    void cleanNow();
 
 private:
+    static QString previewHint() { return tr("See how much the ticked options would remove. Nothing is deleted."); }
+
     void emitMode()
     {
         const auto requested = Mode(mode->currentIndex());
@@ -988,6 +1058,14 @@ private:
     QLabel *message = new QLabel;
     QWidget *durationRow{};
     QWidget *untilRow{};
+    QCheckBox *cleanerHome = new Toggle;
+    QCheckBox *cleanerPage = new Toggle;
+    QCheckBox *cleanerDaily = new Toggle;
+    QPushButton *previewButton = new QPushButton(tr("Preview"));
+    QPushButton *cleanNowButton = new QPushButton(tr("Clean now"));
+    QLabel *cleanerPreview{};
+    QLabel *cleanerMessage = new QLabel;
+    bool previewRunning = false;
 };
 
 class Toolbox final : public QObject {
@@ -1004,6 +1082,10 @@ public:
             enableAwake(true);
         }
         connect(&access, &SystemAccess::changed, this, &Toolbox::sync);
+        connect(&cleaner, &Cleaner::changed, this, [this] {
+            sync();
+            quitIfIdle();   // a clean started from Settings finishes even if Settings was closed
+        });
         if (settings.value(u"power/enabled"_s, true).toBool()) {
             setPower(true);
         }
@@ -1078,9 +1160,7 @@ private:
             window->setAttribute(Qt::WA_DeleteOnClose);
             connect(window, &QObject::destroyed, this, [this] {
                 window = nullptr;
-                if (!needsTray()) {
-                    QCoreApplication::quit();
-                }
+                quitIfIdle();
             });
             connect(window, &SettingsWindow::enableAwake, this, &Toolbox::enableAwake);
             connect(window, &SettingsWindow::enableDrawer, this, &Toolbox::setDrawer);
@@ -1094,6 +1174,13 @@ private:
             });
             connect(window, &SettingsWindow::modeChanged, this, &Toolbox::setMode);
             connect(window, &SettingsWindow::screenChanged, this, &Toolbox::setScreen);
+            connect(window, &SettingsWindow::scheduleCleaner, this, [this](bool atLogin, bool daily) {
+                const auto error = Cleaner::schedule(atLogin, daily);
+                sync();
+                if (window) window->setCleanerError(error);
+            });
+            connect(window, &SettingsWindow::previewCleaner, &cleaner, &Cleaner::preview);
+            connect(window, &SettingsWindow::cleanNow, &cleaner, &Cleaner::cleanNow);
             sync();
         }
         refreshDrawer();
@@ -1230,7 +1317,7 @@ private:
 
     void quitIfIdle()
     {
-        if (!window && !needsTray()) QCoreApplication::quit();
+        if (!window && !needsTray() && !cleaner.busy()) QCoreApplication::quit();
     }
 
     void refreshDrawer()
@@ -1428,6 +1515,7 @@ private:
             window->syncDrawer(drawerEnabled);
         }
         if (window) window->syncControls(power.get(), edges.get(), access, settings.value(u"startup/enabled"_s, true).toBool());
+        if (window) window->syncCleaner(cleaner);
         if (toolboxPower) {
             toolboxPower->setEnabled(!power || !power->applying());
             toolboxEdges->setEnabled(edges || TouchpadEdges::unavailableReason().isEmpty());
@@ -1495,6 +1583,8 @@ private:
 
     QSettings settings;
     SystemAccess access;
+    // Holds no timer or process until Preview or Clean now is pressed.
+    Cleaner cleaner;
     SettingsWindow *window{};
     std::unique_ptr<PowerProfiles> power;
     std::unique_ptr<TouchpadEdges> edges;

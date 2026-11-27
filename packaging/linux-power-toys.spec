@@ -1,6 +1,6 @@
 Name:           linux-power-toys
 Version:        0.2.1
-Release:        0.10.preview%{?dist}
+Release:        0.11.preview%{?dist}
 Summary:        Desktop utilities for KDE Plasma
 License:        MIT
 Source0:        %{name}-%{version}.tar.gz
@@ -18,6 +18,7 @@ Requires:       polkit
 Requires:       python3
 Requires:       libevdev
 Requires:       systemd-libs
+Recommends:     bleachbit
 
 %description
 Desktop toolbox with Always Awake, Power and Touchpad Edges for KDE Plasma.

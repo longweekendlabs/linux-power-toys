@@ -14,6 +14,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QDateTime>
+#include <QLocale>
+#include <QSaveFile>
+#include <QStandardPaths>
 
 #include <pwd.h>
 #include <unistd.h>
@@ -238,6 +242,186 @@ void PowerProfiles::complete(bool success)
         pendingRefresh = false;
         QTimer::singleShot(0, this, [this] { if (!busy()) refresh(); });
     }
+}
+
+namespace {
+const auto cleanerUnit = u"linux-power-toys-cleaner"_s;
+
+QString unitDir()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + u"/systemd/user"_s;
+}
+
+QString unitFile(const QString &suffix)
+{
+    return unitDir() + u"/"_s + cleanerUnit + suffix;
+}
+
+bool writeFile(const QString &path, const QString &text)
+{
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return false;
+    file.write(text.toUtf8());
+    return file.commit();
+}
+
+int systemctl(const QStringList &args)
+{
+    QProcess process;
+    process.setStandardOutputFile(QProcess::nullDevice());
+    process.setStandardErrorFile(QProcess::nullDevice());
+    process.start(u"systemctl"_s, QStringList{u"--user"_s} + args);
+    if (!process.waitForFinished(10000)) return -1;
+    return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+}
+
+QString humanSize(qint64 bytes)
+{
+    return QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeSIFormat);
+}
+
+QString countText(const QJsonObject &result)
+{
+    return QObject::tr("%1 files · %2").arg(QLocale().toString(result.value(u"files"_s).toInteger()),
+                                            humanSize(result.value(u"bytes"_s).toInteger()));
+}
+} // namespace
+
+Cleaner::Cleaner(QObject *parent) : QObject(parent)
+{
+    connect(&process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        const auto output = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
+        const auto result = QJsonDocument::fromJson(output.section(u'\n', -1).toUtf8()).object();
+        if (status != QProcess::NormalExit || (code != 0 && result.isEmpty())) {
+            errorMessage = resultError(process, code, tr("BleachBit did not finish."));
+        } else if (!result.value(u"ok"_s).toBool(true)) {
+            errorMessage = result.value(u"error"_s).toString();
+        } else if (running == u"preview"_s) {
+            previewText = tr("The options ticked in BleachBit would remove about %1. "
+                             "Apps that are open when a clean starts are skipped.").arg(countText(result));
+        }
+        running.clear();
+        emit changed();
+    });
+    connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            errorMessage = tr("Could not start the cleaner helper.");
+            running.clear();
+            emit changed();
+        }
+    });
+}
+
+bool Cleaner::available()
+{
+    return !QStandardPaths::findExecutable(u"bleachbit"_s).isEmpty()
+        && QFileInfo(helper(u"cleaner"_s)).isExecutable();
+}
+
+bool Cleaner::scheduled()
+{
+    return QFileInfo::exists(unitDir() + u"/graphical-session-pre.target.wants/"_s + cleanerUnit + u".service"_s);
+}
+
+bool Cleaner::dailyTimer()
+{
+    return QFileInfo::exists(unitDir() + u"/timers.target.wants/"_s + cleanerUnit + u".timer"_s);
+}
+
+QString Cleaner::schedule(bool atLogin, bool daily)
+{
+    const auto service = cleanerUnit + u".service"_s;
+    const auto timer = cleanerUnit + u".timer"_s;
+    if (!atLogin) {
+        systemctl({u"disable"_s, u"--now"_s, timer});
+        systemctl({u"disable"_s, service});
+        QFile::remove(unitFile(u".timer"_s));
+        QFile::remove(unitFile(u".service"_s));
+        systemctl({u"daemon-reload"_s});
+        return scheduled() || dailyTimer() ? tr("Could not turn off the scheduled clean.") : QString();
+    }
+    QDir().mkpath(unitDir());
+    // Ordered before graphical-session-pre.target: on the first login of a day
+    // the clean finishes before Plasma starts and before autostart apps open.
+    const auto unit = uR"([Unit]
+Description=Linux Power Toys Cleaner: run BleachBit once per day before desktop apps start
+Before=graphical-session-pre.target
+
+[Service]
+Type=oneshot
+ExecStart="%1" run
+TimeoutStartSec=15min
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=graphical-session-pre.target
+)"_s.arg(helper(u"cleaner"_s));
+    const auto timerUnit = uR"([Unit]
+Description=Linux Power Toys Cleaner on days the computer is not restarted
+
+[Timer]
+OnCalendar=*-*-* 05:00
+Unit=%1
+
+[Install]
+WantedBy=timers.target
+)"_s.arg(service);
+    if (!writeFile(unitFile(u".service"_s), unit)) return tr("Could not write the cleaner schedule.");
+    if (daily && !writeFile(unitFile(u".timer"_s), timerUnit)) return tr("Could not write the cleaner schedule.");
+    systemctl({u"daemon-reload"_s});
+    if (systemctl({u"enable"_s, service}) != 0) return tr("Could not turn on the scheduled clean.");
+    if (daily) {
+        if (systemctl({u"enable"_s, u"--now"_s, timer}) != 0) return tr("Could not turn on the 05:00 clean.");
+    } else {
+        systemctl({u"disable"_s, u"--now"_s, timer});
+        QFile::remove(unitFile(u".timer"_s));
+        systemctl({u"daemon-reload"_s});
+    }
+    return {};
+}
+
+bool Cleaner::busy() const
+{
+    return !running.isEmpty();
+}
+
+QString Cleaner::lastResult() const
+{
+    const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation);
+    QFile file(base + u"/linux-power-toys/cleaner.json"_s);
+    if (!file.open(QIODevice::ReadOnly)) return tr("No clean has run yet.");
+    const auto last = QJsonDocument::fromJson(file.readAll()).object().value(u"last"_s).toObject();
+    const auto when = QDateTime::fromString(last.value(u"at"_s).toString(), Qt::ISODate);
+    if (!when.isValid()) return tr("No clean has run yet.");
+    const auto at = QLocale().toString(when.toLocalTime(), u"ddd d MMM, HH:mm"_s);
+    if (!last.value(u"ok"_s).toBool()) {
+        return tr("Last clean %1 failed: %2").arg(at, last.value(u"error"_s).toString());
+    }
+    QString text = tr("Last clean %1: %2 removed.").arg(at, countText(last));
+    QStringList skipped;
+    for (const auto &name : last.value(u"skipped"_s).toArray()) skipped << name.toString();
+    if (!skipped.isEmpty()) text += u" "_s + tr("Skipped while open: %1.").arg(skipped.join(u", "_s));
+    return text;
+}
+
+void Cleaner::preview()
+{
+    start(u"preview"_s);
+}
+
+void Cleaner::cleanNow()
+{
+    start(u"now"_s);
+}
+
+void Cleaner::start(const QString &mode)
+{
+    if (busy()) return;
+    errorMessage.clear();
+    running = mode;
+    process.start(helper(u"cleaner"_s), {mode});
+    emit changed();
 }
 
 TouchpadEdges::TouchpadEdges(QObject *parent)

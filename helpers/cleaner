@@ -1,0 +1,107 @@
+#!/usr/bin/python3 -IB
+"""Linux Power Toys Cleaner: runs BleachBit with the options ticked in BleachBit.
+
+    cleaner run       clean once per day (the scheduled service calls this)
+    cleaner now       clean now, even if it already ran today
+    cleaner preview   count what would be removed; delete nothing
+
+BleachBit skips an application that is open and reports it. The result is
+kept in ~/.local/state/linux-power-toys/cleaner.json with totals only, never
+file names, so the record does not become a trace of what was removed.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "linux-power-toys"
+STATE = STATE_DIR / "cleaner.json"
+SKIPPED = re.compile(r"^(.+?) cannot be cleaned because it is currently running")
+TOTALS = {
+    "Disk space recovered": "bytes",
+    "Disk space to be recovered": "bytes",
+    "Files deleted": "files",
+    "Files to be deleted": "files",
+    "Errors": "errors",
+}
+UNITS = {"B": 1, "kB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12}
+
+
+def size(text: str) -> int:
+    match = re.match(r"([\d.]+)\s*([kMGT]?B)", text.strip())
+    return int(float(match.group(1)) * UNITS[match.group(2)]) if match else 0
+
+
+def bleachbit(mode: str) -> dict:
+    binary = shutil.which("bleachbit")
+    if not binary:
+        return {"ok": False, "error": "BleachBit is not installed."}
+    flag = "--preview" if mode == "preview" else "--clean"
+    try:
+        proc = subprocess.run([binary, flag, "--preset"], capture_output=True, text=True,
+                              timeout=20 * 60, env={**os.environ, "LANG": "C.UTF-8", "LANGUAGE": "en"})
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"ok": False, "error": f"BleachBit did not finish: {error}"}
+    result = {"ok": True, "bytes": 0, "files": 0, "errors": 0, "skipped": []}
+    for line in (proc.stdout + proc.stderr).splitlines():
+        if found := SKIPPED.match(line.strip()):
+            if found.group(1) not in result["skipped"]:
+                result["skipped"].append(found.group(1))
+            continue
+        key, _, value = line.partition(":")
+        if key.strip() in TOTALS:
+            field = TOTALS[key.strip()]
+            result[field] = size(value) if field == "bytes" else int(value.strip() or 0)
+    if proc.returncode != 0 and not result["files"]:
+        result["ok"] = False
+        result["error"] = f"BleachBit exited with code {proc.returncode}."
+    # Skipped open apps count as errors in BleachBit; they are not failures here.
+    result["errors"] = max(0, result["errors"] - len(result["skipped"]))
+    return result
+
+
+def load() -> dict:
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save(state: dict) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    temp = STATE.with_suffix(".tmp")
+    temp.write_text(json.dumps(state, indent=1))
+    temp.replace(STATE)
+
+
+def main(args: list[str]) -> int:
+    if args not in (["run"], ["now"], ["preview"]):
+        print(__doc__, file=sys.stderr)
+        return 2
+    mode = args[0]
+    now = datetime.datetime.now().astimezone()
+    if mode == "preview":
+        print(json.dumps(bleachbit("preview")))
+        return 0
+    state = load()
+    if mode == "run" and state.get("last", {}).get("at", "")[:10] == now.date().isoformat() \
+            and state["last"].get("ok"):
+        print("Already cleaned today.")
+        return 0
+    result = bleachbit("clean")
+    result["at"] = now.isoformat(timespec="seconds")
+    result["trigger"] = "scheduled" if mode == "run" else "manual"
+    state["last"] = result
+    save(state)
+    print(json.dumps(result))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

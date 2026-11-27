@@ -39,7 +39,7 @@ install(FILES org.longweekendlabs.LinuxPowerToys.autostart.desktop
     RENAME org.longweekendlabs.LinuxPowerToys.desktop)
 install(FILES org.longweekendlabs.LinuxPowerToys.desktop
     DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-install(PROGRAMS helpers/access helpers/power helpers/touchpad
+install(PROGRAMS helpers/access helpers/power helpers/touchpad helpers/cleaner
     DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/linux-power-toys)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/permissions.py DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/linux-power-toys)
 install(FILES packaging/linux-power-toys-power-boot.service DESTINATION lib/systemd/system)

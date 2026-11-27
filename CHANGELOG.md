@@ -22,6 +22,7 @@
 
 ### Added
 
+- Cleaner runs BleachBit once a day with the options you tick in BleachBit. It runs at your first sign-in of the day, before Plasma starts your apps, so browsers and other apps are still closed and nothing has to quit. On days the computer stays on, it can also run at 05:00 and skip apps that are open. Settings shows a preview of how much would be removed, a Clean now button, and the result of the last clean. The record keeps totals only, never file names. BleachBit must be installed.
 - The Power tray menu, its tooltip and Settings show live CPU and GPU temperature, CPU clock and fan speeds.
 - Quit Linux Power Toys from the toolbox tray menu. Your tool choices stay as they are for the next login.
 - The Always Awake menu and tooltip name any other app that is keeping the computer awake, such as Topivo or a video player. Plasma combines every request, so turning Always Awake off does not cancel theirs.
